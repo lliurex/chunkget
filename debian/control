@@ -2,9 +2,12 @@ Source: chunkget
 Section: python
 Priority: optional
 Maintainer: Raul Rodrigo Segura <raurodse@gmail.com>
-Build-Depends: debhelper-compat (= 13)
+Build-Depends: debhelper-compat (= 13),
+		dh-python,
+		python3-setuptools,
+		python3-all,
 Standards-Version: 4.6.0
-Homepage: https://portal.edu.gva.es/lliurex/es/ 
+Homepage: https://portal.edu.gva.es/lliurex/es/
 #Vcs-Browser: https://salsa.debian.org/debian/chunkget
 Vcs-Git: https://github.com/lliurex/chunkget.git
 Rules-Requires-Root: no
