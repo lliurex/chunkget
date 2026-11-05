@@ -8,7 +8,7 @@ Una descarga de varios GB con chunkget puede ocupar toda la conexión del descar
 - **Publicador**: no se ve afectado; `make-manifest` no cambia.
 
 ## 3. Historias de usuario
-- HU-1: Como descargador, quiero indicar una velocidad máxima de descarga para no saturar mi conexión mientras trabajo.
+- HU-1: Como descargador, quiero indicar una velocidad máxima de descarga para no saturar mi conexión Mientras trabajo.
 - HU-2: Como descargador, quiero expresar el límite con sufijos habituales (K, M) para no tener que calcular bytes.
 - HU-3: Como descargador, quiero que el límite se respete también tras reintentos y reanudaciones para que un corte no me deje sin control sobre el consumo.
 - HU-4: Como descargador, quiero que, si no indico límite, la descarga se comporte exactamente como en la spec 001.
@@ -29,16 +29,16 @@ Una descarga de varios GB con chunkget puede ocupar toda la conexión del descar
 ## 5. Requisitos no funcionales
 - RNF-1: Debe funcionar en Ubuntu jammy y noble usando solo funcionalidades y librerías empaquetadas en ambas versiones.
 - RNF-2: Todos los mensajes nuevos serán traducibles; el código y los comentarios estarán en inglés (constitución).
-- RNF-3: La lógica de limitación será independiente de la interfaz de línea de comandos (RNF4 de la spec 001).
+- RNF-3: La lógica de limitacion será independiente de la interfaz de línea de comandos (RNF4 de la spec 001).
 - RNF-4: La limitación no escribirá ficheros adicionales ni temporales (constitución, persistencia sin temporales).
-- RNF-5: Las pruebas de la limitación no usarán red externa, solo red local, y no dependerán de esperas largas para ser deterministas.
+- RNF-5: Las pruebas de la limitacion no usarán red externa, solo red local, y no dependerán de esperas largas para ser deterministas.
 - RNF-6: Sin límite activo no habrá degradación de rendimiento apreciable respecto a la spec 001.
 
 ## 6. Casos límite
 - Límite muy bajo (p. ej. 1 B/s) o mayor que la velocidad real de la conexión: en el segundo caso no tiene efecto; en el primero la descarga es válida, aunque extremadamente lenta.
 - Límite mayor que el tamaño total del fichero o fichero menor que un fragmento: la descarga se completa sin esperas innecesarias.
 - Límite con valores desbordantes o extremadamente grandes (p. ej. `999999999M`): se acepta si es un entero positivo válido y equivale a no limitar en la práctica.
-- Valores con espacios, mayúsculas/minúsculas mezcladas (`2m`, `2M`) o sufijos compuestos (`2MB`, `2MiB`): solo se admiten los definidos en RF-2.
+- Valores con espacios, mayúsculas/minúsculas mezcladas (`2m`, `2M`) o sufijos compuestos (`2MB`, `2MiB`): sólo se admiten los definidos en RF-2.
 - Corte de red a mitad de fragmento con límite activo: se reintenta como en la spec 001 y el tiempo de espera ya consumido no se acumula como crédito de velocidad.
 - Reanudación con un límite distinto al de la ejecución anterior: rige el nuevo (RF-6).
 - Velocidad de la ejecución afectada por el reloj del sistema (cambios de hora): la medición no debe depender de la hora de pared.
@@ -61,8 +61,8 @@ Una descarga de varios GB con chunkget puede ocupar toda la conexión del descar
 - Existen pruebas que cubren los requisitos RF-1 a RF-11 y `pytest -q` pasa completo.
 
 ## 9. Dudas abiertas
-- [NECESITA ACLARACIÓN] Tolerancia numérica aceptable para considerar que se cumple RF-4 (p. ej. ±10 % sobre la media) y ventana de ráfaga permitida; se propone fijarla en el plan.
-- [NECESITA ACLARACIÓN] ¿El límite incluye la sobrecarga de protocolo (cabeceras HTTP) o solo los bytes de contenido? Se asume solo contenido.
-- [NECESITA ACLARACIÓN] ¿Cómo se comporta el límite cuando el servidor responde con redirecciones? Se asume que se aplica a la transferencia total sin distinción.
-- [NECESITA ACLARACIÓN] Mensaje y nivel de detalle al informar del límite efectivo (RF-9): ¿una línea inicial o también progreso con velocidad actual?
-- [NECESITA ACLARACIÓN] ¿Hace falta una cota máxima aceptada para el valor del límite, o cualquier entero positivo es válido?
+- [NECESITA ACLARACIÓN] Tolerancia numérica aceptable para RF-4 (p. ej. ±10 %) y ventana de ráfagas; se fijarán en el plan.
+- [NECESITA ACLARACIÓN] El límite incluye la sobrecarga de protocolo o sólo contiene los bytes de contenido; se asume sólo contenido.
+- [NECESITA ACLARACIÓN] Se aplica al conjunto de la transferencia sin distinción, incluyendo redirecciones.
+- [NECESITA ACLARACIÓN] Se mostrará una única línea sobre el límite al inicio, con mensaje y nivel de detalle en RF-9.
+- [NECESITA ACLARACIÓN] No hay cota máxima aceptada para el valor del límite; cualquier entero positivo es válido.
