@@ -47,6 +47,26 @@ def test_parse_size_invalid_reports_accepted_format(text):
     assert "100M" in message
 
 
+def test_rate_burst_window_is_one_second():
+    assert config.RATE_BURST_SECONDS == 1
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("1", 1),
+        ("500000", 500000),
+        ("512K", 512 * KIB),
+        ("512k", 512 * KIB),
+        ("2M", 2 * MIB),
+        ("2m", 2 * MIB),
+        ("999999999M", 999999999 * MIB),
+    ],
+)
+def test_parse_rate_valid(text, expected):
+    assert config.parse_rate(text) == expected
+
+
 GIB = 1024 * MIB
 
 RANGES = [
