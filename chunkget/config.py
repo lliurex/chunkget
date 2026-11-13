@@ -48,9 +48,14 @@ def parse_size(text):
 def parse_rate(text):
     """Convert "500000", "512K" or "2M" (powers of 1024) to bytes per second."""
     match = _RATE_RE.fullmatch(text)
-    if match is None:
-        raise UsageError(_("invalid rate {value!r}").format(value=text))
-    number, suffix = match.groups()
+    number, suffix = match.groups() if match is not None else (None, None)
+    if number is None or int(number) < 1:
+        raise UsageError(
+            _(
+                "invalid rate {value!r}: expected a positive integer with an "
+                "optional suffix K or M (powers of 1024), e.g. 512K, 2M"
+            ).format(value=text)
+        )
     return int(number) * _RATE_SUFFIXES.get(suffix and suffix.upper(), 1)
 
 

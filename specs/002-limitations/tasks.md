@@ -22,7 +22,7 @@ Derivadas de `spec.md` y `plan.md`. Las referencias «D2», «P1», «sección 3
   - En `config.py`: constante de la ventana de ráfaga (1 s) y `parse_rate(text)`, que usa `re.fullmatch` con `[0-9]+` y sufijo opcional `[KkMm]` con `re.ASCII` (D5). Devuelve bytes por segundo (K = 1024, M = 1048576).
   - Hecho cuando: `tests/test_config.py` comprueba que `parse_rate` devuelve `1` para `"1"`, `512*1024` para `"512K"`, `2*1048576` para `"2m"` y `"2M"`, y `999999999*1048576` para `"999999999M"`; `pytest -q` pasa.
 
-- [ ] **T02 — `config.parse_rate`: valores inválidos**
+- [x] **T02 — `config.parse_rate`: valores inválidos**
   - RF/RNF: RF-2, RF-3, RNF-2
   - Depende de: T01
   - Rechazar con `UsageError` (código 2) cero, negativos, decimales, sufijos compuestos o desconocidos, espacios, cadena vacía y dígitos Unicode no ASCII. El mensaje es traducible, indica el valor y sugiere el formato (`512K`, `2M`; D5).
