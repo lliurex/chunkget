@@ -32,7 +32,7 @@ Derivadas de `spec.md` y `plan.md`. Las referencias «D2», «P1», «sección 3
 
 ## Fase 1 — El limitador
 
-- [ ] **T03 — `RateLimiter`: construcción y `max_read`**
+- [x] **T03 — `RateLimiter`: construcción y `max_read`**
   - RF/RNF: RF-1, RF-8, RNF-3
   - Depende de: T01
   - Crear `chunkget/ratelimit.py` con `RateLimiter(rate, clock=time.monotonic, sleep=time.sleep, burst_seconds=config.<constante>)`. Calcula `capacity = max(1, rate × ventana)`, saldo inicial lleno, y `max_read(size) = min(size, capacity)` (sección 3). Sin `consume` todavía. Sin importar `argparse` ni imprimir.
