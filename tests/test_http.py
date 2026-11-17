@@ -857,3 +857,73 @@ def test_stream_without_limiter_reads_as_before():
     stream = http.RangeStream(response, len(RANGE_DATA))
     assert stream.read(4096) == RANGE_DATA[:1024]
     assert response.requested == [4096]
+
+
+# --- RangeStream: interruption and errors around the limiter wait (T07) ---
+
+from chunkget.errors import InterruptedByUser
+
+
+class CutResponse(FakeResponse):
+    """Serves ``good`` bytes and then fails like a cut connection."""
+
+    def __init__(self, data, good):
+        super().__init__(data)
+        self._good = good
+
+    def read(self, size=-1):
+        if self._position >= self._good:
+            raise ConnectionResetError("connection reset by peer")
+        return super().read(min(size, self._good - self._position))
+
+
+def interrupting_sleep(seconds):
+    raise InterruptedByUser("interrupted by the user")
+
+
+def test_an_interruption_during_the_wait_goes_through_read_untouched():
+    limiter = RateLimiter(10, clock=lambda: 0.0, sleep=interrupting_sleep)
+    stream = http.RangeStream(FakeResponse(RANGE_DATA), len(RANGE_DATA), limiter=limiter)
+    assert stream.read(10) == RANGE_DATA[:10]  # inside the initial burst
+    with pytest.raises(InterruptedByUser) as excinfo:
+        stream.read(10)  # the limiter has to wait: here the user interrupts
+    assert type(excinfo.value) is InterruptedByUser
+    assert not isinstance(excinfo.value, RetryableError)
+
+
+def test_an_interruption_during_the_wait_goes_through_read_without_size():
+    limiter = RateLimiter(10, clock=lambda: 0.0, sleep=interrupting_sleep)
+    stream = http.RangeStream(FakeResponse(RANGE_DATA), len(RANGE_DATA), limiter=limiter)
+    with pytest.raises(InterruptedByUser):
+        stream.read()
+
+
+def test_a_cut_after_the_wait_is_retryable_like_without_limiter():
+    now = [0.0]
+
+    def sleep(seconds):
+        now[0] += seconds
+
+    limiter = RateLimiter(10, clock=lambda: now[0], sleep=sleep)
+    limited = http.RangeStream(CutResponse(RANGE_DATA, 20), 100, limiter=limiter)
+    assert limited.read(10) == RANGE_DATA[:10]
+    assert limited.read(10) == RANGE_DATA[10:20]  # this read waits
+    assert now[0] > 0
+    with pytest.raises(RetryableError) as limited_error:
+        limited.read(10)
+
+    plain = http.RangeStream(CutResponse(RANGE_DATA, 20), 100)
+    assert plain.read(10) == RANGE_DATA[:10]
+    assert plain.read(10) == RANGE_DATA[10:20]
+    with pytest.raises(RetryableError) as plain_error:
+        plain.read(10)
+
+    assert str(limited_error.value) == str(plain_error.value)
+
+
+def test_a_cut_before_the_wait_does_not_consume_from_the_limiter():
+    limiter = SpyLimiter(100)
+    stream = http.RangeStream(CutResponse(RANGE_DATA, 0), 100, limiter=limiter)
+    with pytest.raises(RetryableError):
+        stream.read(10)
+    assert limiter.consumed == []

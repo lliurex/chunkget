@@ -60,7 +60,7 @@ Derivadas de `spec.md` y `plan.md`. Las referencias «D2», «P1», «sección 3
   - `RangeStream` acepta `limiter=None`. Con limitador: pide `max_read(size)`, lee esa cantidad de la respuesta, llama a `consume(len(data))` y devuelve los datos (D2). Sin limitador, el código es el mismo de antes. Mantiene las comprobaciones de exceso y de fin prematuro.
   - Hecho cuando: `tests/test_http.py` comprueba, con una respuesta falsa y un limitador simulado, que los datos concatenados son idénticos a los originales, que ninguna lectura pedida a la respuesta supera `capacity`, que el total consumido en el limitador es igual al total leído, y que un exceso o un fin prematuro siguen lanzando `ServerIncompatibleError` y `RetryableError`.
 
-- [ ] **T07 — `RangeStream`: interrupción y errores durante la espera**
+- [x] **T07 — `RangeStream`: interrupción y errores durante la espera**
   - RF/RNF: RF-10, RF-11
   - Depende de: T06
   - Verificar que una excepción lanzada dentro de `sleep` (como la de `InterruptedByUser`) atraviesa `RangeStream.read` sin convertirse en `RetryableError`, y que un corte de red en la lectura siguiente se clasifica igual que sin límite (D4).
