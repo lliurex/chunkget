@@ -311,29 +311,38 @@ def _source_error(url, error):
     )
 
 
-def _read_up_to(response, limit):
-    """Read at most ``limit`` bytes of ``response`` in blocks of the buffer size."""
+def _read_up_to(response, limit, limiter=None):
+    """Read at most ``limit`` bytes of ``response`` in blocks of the buffer size.
+
+    With a ``limiter`` each block is cut to what it allows and charged to it.
+    """
     data = bytearray()
     while len(data) < limit:
-        block = response.read(min(config.BUFFER_SIZE, limit - len(data)))
+        size = min(config.BUFFER_SIZE, limit - len(data))
+        if limiter is not None:
+            size = limiter.max_read(size)
+        block = response.read(size)
         if not block:
             break
+        if limiter is not None:
+            limiter.consume(len(block))
         data += block
     return bytes(data)
 
 
-def fetch_bytes(url, max_bytes, timeout):
+def fetch_bytes(url, max_bytes, timeout, limiter=None):
     """Read a small resource into memory.
 
     Network and HTTP failures are source errors; a resource larger than
-    ``max_bytes`` is an invalid manifest.
+    ``max_bytes`` is an invalid manifest. With a ``limiter`` the body is read
+    at the rate it allows (plan 002, D2).
     """
     try:
         with open_url(url, timeout) as response:
             length = response.headers.get("Content-Length")
             if length is not None and length.isdigit() and int(length) > max_bytes:
                 raise _too_large(max_bytes)
-            data = _read_up_to(response, max_bytes + 1)
+            data = _read_up_to(response, max_bytes + 1, limiter)
             # read(n) does not raise IncompleteRead when the body is cut.
             if length is not None and length.isdigit() and len(data) < int(length):
                 raise http.client.IncompleteRead(data, int(length) - len(data))

@@ -2,6 +2,7 @@ import pytest
 
 from chunkget import http
 from chunkget.errors import ExitCode, SourceError
+from chunkget.ratelimit import RateLimiter
 
 
 @pytest.mark.parametrize(
@@ -385,6 +386,100 @@ def test_fetch_bytes_short_body_with_length_is_a_source_error(monkeypatch, serve
     served_body(BodyResponse(big_data(40), content_length=100))
     with pytest.raises(SourceError):
         http.fetch_bytes("http://x/m", LIMIT, 5)
+
+
+# --- fetch_bytes with a rate limiter (T09) ---
+
+
+class SimulatedTime:
+    """A clock whose ``sleep`` advances it, so nothing really waits."""
+
+    def __init__(self):
+        self.now = 0.0
+        self.sleeps = []
+
+    def clock(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+class CountingLimiter(RateLimiter):
+    """A real limiter that also remembers how many bytes it was charged."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.total = 0
+
+    def consume(self, n):
+        self.total += n
+        super().consume(n)
+
+
+def test_limited_fetch_bytes_returns_the_same_content(http_server):
+    data = big_data(1000)
+    url = http_server.serve("/m.json", data)
+    fake = SimulatedTime()
+    limiter = CountingLimiter(100, clock=fake.clock, sleep=fake.sleep)
+    assert http.fetch_bytes(url, LIMIT, 5, limiter=limiter) == data
+    assert limiter.total == len(data)
+
+
+def test_limited_fetch_bytes_waits_what_the_rate_requires(http_server):
+    data = big_data(1000)
+    url = http_server.serve("/m.json", data)
+    fake = SimulatedTime()
+    limiter = RateLimiter(100, clock=fake.clock, sleep=fake.sleep)
+    http.fetch_bytes(url, LIMIT, 5, limiter=limiter)
+    # 1000 bytes at 100 B/s, minus the initial burst of 100 bytes.
+    assert sum(fake.sleeps) >= (len(data) - limiter.capacity) / 100
+    assert sum(fake.sleeps) == pytest.approx(9.0)
+
+
+def test_limited_fetch_bytes_never_reads_more_than_the_capacity(
+    monkeypatch, served_body
+):
+    data = big_data(95)
+    response = served_body(BodyResponse(data))
+    limiter = SpyLimiter(10)
+    assert http.fetch_bytes("http://x/m", LIMIT, 5, limiter=limiter) == data
+    assert max(response.requested) <= 10
+    assert sum(limiter.consumed) == len(data)
+
+
+def test_limited_fetch_bytes_over_the_limit_charges_at_most_the_limit_plus_one(
+    served_body,
+):
+    served_body(BodyResponse(big_data(1000)))
+    limiter = SpyLimiter(10)
+    with pytest.raises(ManifestInvalidError):
+        http.fetch_bytes("http://x/m", 25, 5, limiter=limiter)
+    assert sum(limiter.consumed) == 26
+
+
+def test_limited_fetch_bytes_does_not_charge_a_resource_rejected_by_its_length(
+    http_server,
+):
+    url = http_server.serve("/big", b"x" * 10_000)
+    limiter = SpyLimiter(10)
+    with pytest.raises(ManifestInvalidError):
+        http.fetch_bytes(url, 100, 5, limiter=limiter)
+    assert limiter.consumed == []
+
+
+def test_an_interruption_while_fetching_is_not_a_source_error(http_server):
+    url = http_server.serve("/m.json", big_data(1000))
+    limiter = RateLimiter(10, clock=lambda: 0.0, sleep=interrupting_sleep)
+    with pytest.raises(InterruptedByUser):
+        http.fetch_bytes(url, LIMIT, 5, limiter=limiter)
+
+
+def test_fetch_bytes_without_limiter_is_unchanged(http_server):
+    data = big_data(1000)
+    url = http_server.serve("/m.json", data)
+    assert http.fetch_bytes(url, LIMIT, 5) == data
 
 
 # --- open_range: successful request (T28) ---
@@ -827,7 +922,6 @@ def test_errors_of_the_first_request_are_not_retried(http_server, tmp_path):
 # --- RangeStream with a rate limiter (T06) ---
 
 from chunkget.errors import ServerIncompatibleError as _Incompatible
-from chunkget.ratelimit import RateLimiter
 
 
 class FakeResponse:

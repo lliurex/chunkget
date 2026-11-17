@@ -72,7 +72,7 @@ Derivadas de `spec.md` y `plan.md`. Las referencias «D2», «P1», «sección 3
   - Refactor previo: `fetch_bytes` deja de usar `read(max_bytes + 1)` y lee en bloques de `config.BUFFER_SIZE` hasta `max_bytes + 1`, conservando las comprobaciones de `Content-Length`, de lectura incompleta y de tamaño máximo (D2).
   - Hecho cuando: los tests actuales de `fetch_bytes` en `tests/test_http.py` pasan sin cambios, y se añade uno que prueba un recurso mayor que `BUFFER_SIZE` (con `BUFFER_SIZE` reducido por `monkeypatch`) que se devuelve íntegro, y otro de un recurso mayor que `max_bytes` que lanza `ManifestInvalidError`.
 
-- [ ] **T09 — `fetch_bytes` con limitador**
+- [x] **T09 — `fetch_bytes` con limitador**
   - RF/RNF: RF-5
   - Depende de: T04, T08
   - `fetch_bytes(url, max_bytes, timeout, limiter=None)`: cada bloque se acota con `max_read` y se descuenta con `consume`.
