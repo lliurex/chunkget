@@ -54,7 +54,7 @@ Derivadas de `spec.md` y `plan.md`. Las referencias «D2», «P1», «sección 3
 
 ## Fase 2 — Cliente HTTP
 
-- [ ] **T06 — `RangeStream` con limitador**
+- [x] **T06 — `RangeStream` con limitador**
   - RF/RNF: RF-1, RF-10
   - Depende de: T04
   - `RangeStream` acepta `limiter=None`. Con limitador: pide `max_read(size)`, lee esa cantidad de la respuesta, llama a `consume(len(data))` y devuelve los datos (D2). Sin limitador, el código es el mismo de antes. Mantiene las comprobaciones de exceso y de fin prematuro.

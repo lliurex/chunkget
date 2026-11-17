@@ -728,3 +728,132 @@ def test_errors_of_the_first_request_are_not_retried(http_server, tmp_path):
         )
     assert waits == []
     assert len(http_server.requests) == 1
+
+
+# --- RangeStream with a rate limiter (T06) ---
+
+from chunkget.errors import ServerIncompatibleError as _Incompatible
+from chunkget.ratelimit import RateLimiter
+
+
+class FakeResponse:
+    """Serves ``data`` and remembers the size of every read it receives."""
+
+    def __init__(self, data):
+        self._data = data
+        self._position = 0
+        self.requested = []
+
+    def read(self, size=-1):
+        self.requested.append(size)
+        if size is None or size < 0:
+            size = len(self._data)
+        block = self._data[self._position : self._position + size]
+        self._position += len(block)
+        return block
+
+    def close(self):
+        pass
+
+
+class SpyLimiter:
+    """A limiter with a fixed capacity that records what is consumed."""
+
+    def __init__(self, capacity):
+        self.capacity = capacity
+        self.consumed = []
+
+    def max_read(self, size):
+        return min(size, self.capacity)
+
+    def consume(self, n):
+        self.consumed.append(n)
+
+
+def read_in_blocks(stream, size):
+    blocks = []
+    while True:
+        block = stream.read(size)
+        if not block:
+            return b"".join(blocks)
+        blocks.append(block)
+
+
+def test_limited_stream_returns_the_same_data():
+    response = FakeResponse(RANGE_DATA)
+    stream = http.RangeStream(response, len(RANGE_DATA), limiter=SpyLimiter(100))
+    assert read_in_blocks(stream, 4096) == RANGE_DATA
+
+
+def test_limited_stream_never_asks_the_response_for_more_than_the_capacity():
+    response = FakeResponse(RANGE_DATA)
+    stream = http.RangeStream(response, len(RANGE_DATA), limiter=SpyLimiter(100))
+    read_in_blocks(stream, 4096)
+    assert response.requested
+    assert max(response.requested) <= 100
+
+
+def test_limited_stream_consumes_exactly_what_it_reads():
+    limiter = SpyLimiter(100)
+    stream = http.RangeStream(
+        FakeResponse(RANGE_DATA), len(RANGE_DATA), limiter=limiter
+    )
+    read_in_blocks(stream, 4096)
+    assert sum(limiter.consumed) == len(RANGE_DATA)
+    assert all(0 < n <= 100 for n in limiter.consumed)
+
+
+def test_limited_stream_reads_everything_when_no_size_is_given():
+    response = FakeResponse(RANGE_DATA)
+    limiter = SpyLimiter(100)
+    stream = http.RangeStream(response, len(RANGE_DATA), limiter=limiter)
+    assert stream.read() == RANGE_DATA
+    assert max(response.requested) <= 100
+    assert sum(limiter.consumed) == len(RANGE_DATA)
+
+
+def test_limited_stream_does_not_enlarge_a_smaller_read():
+    response = FakeResponse(RANGE_DATA)
+    stream = http.RangeStream(response, len(RANGE_DATA), limiter=SpyLimiter(100))
+    assert stream.read(30) == RANGE_DATA[:30]
+    assert response.requested == [30]
+
+
+def test_limited_stream_with_a_real_limiter_and_a_fake_clock():
+    now = [0.0]
+    sleeps = []
+
+    def sleep(seconds):
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    limiter = RateLimiter(256, clock=lambda: now[0], sleep=sleep)
+    stream = http.RangeStream(
+        FakeResponse(RANGE_DATA), len(RANGE_DATA), limiter=limiter
+    )
+    assert read_in_blocks(stream, 4096) == RANGE_DATA
+    # 1024 bytes at 256 B/s, minus the initial burst of 256 bytes.
+    assert now[0] == pytest.approx(3.0)
+
+
+def test_limited_stream_still_rejects_more_data_than_requested():
+    stream = http.RangeStream(
+        FakeResponse(RANGE_DATA), 500, limiter=SpyLimiter(100)
+    )
+    with pytest.raises(_Incompatible):
+        read_in_blocks(stream, 4096)
+
+
+def test_limited_stream_still_detects_an_incomplete_body():
+    stream = http.RangeStream(
+        FakeResponse(RANGE_DATA[:250]), 500, limiter=SpyLimiter(100)
+    )
+    with pytest.raises(RetryableError):
+        read_in_blocks(stream, 4096)
+
+
+def test_stream_without_limiter_reads_as_before():
+    response = FakeResponse(RANGE_DATA)
+    stream = http.RangeStream(response, len(RANGE_DATA))
+    assert stream.read(4096) == RANGE_DATA[:1024]
+    assert response.requested == [4096]

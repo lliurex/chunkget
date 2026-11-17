@@ -164,14 +164,35 @@ def _exception_for(kind, text):
 
 
 class RangeStream:
-    """The body of a ranged response, checked against the expected length."""
+    """The body of a ranged response, checked against the expected length.
 
-    def __init__(self, response, expected_length):
+    With a ``limiter`` (see ``chunkget.ratelimit``) every read is cut to the
+    size the limiter allows and accounted for before the data is returned,
+    so a read can return fewer bytes than asked for (plan 002, D2).
+    """
+
+    def __init__(self, response, expected_length, limiter=None):
         self._response = response
         self._expected = expected_length
         self._received = 0
+        self._limiter = limiter
 
     def read(self, size=-1):
+        if self._limiter is None:
+            return self._read(size)
+        if size is None or size < 0:
+            blocks = []
+            while True:
+                block = self.read(self._limiter.capacity)
+                if not block:
+                    return b"".join(blocks)
+                blocks.append(block)
+        data = self._read(self._limiter.max_read(size))
+        if data:
+            self._limiter.consume(len(data))
+        return data
+
+    def _read(self, size):
         try:
             data = self._response.read(size)
         except (OSError, http.client.HTTPException) as error:
