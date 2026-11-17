@@ -169,18 +169,24 @@ class ChunkResult(enum.Enum):
     NETWORK_FAILURE = "network_failure"
 
 
-def download_chunk(loaded, chunk, destination, timeout):
+def download_chunk(loaded, chunk, destination, timeout, limiter=None):
     """Download one chunk into its place in ``destination`` and verify it.
 
     A wrong hash or a transient network failure are results, not
     exceptions, so the caller can go on with the next chunk (RF9, D7).
     Fatal errors (``NetworkError``, ``ServerIncompatibleError``) are raised;
-    an incompatible server is detected before any data is written.
+    an incompatible server is detected before any data is written. With a
+    ``limiter`` the chunk is read at the rate it allows.
     """
     algorithm, _digest = hashing.parse_hash(chunk.hash)
     try:
         with http.open_range(
-            loaded.url, chunk.start, chunk.end, timeout, total=loaded.size
+            loaded.url,
+            chunk.start,
+            chunk.end,
+            timeout,
+            total=loaded.size,
+            limiter=limiter,
         ) as stream:
             found = storage.write_chunk(
                 destination, chunk.start, stream, chunk.end - chunk.start, algorithm
@@ -192,7 +198,9 @@ def download_chunk(loaded, chunk, destination, timeout):
     return ChunkResult.CORRECT
 
 
-def run_pass(loaded, destination, current, state_dir, timeout, listener=None):
+def run_pass(
+    loaded, destination, current, state_dir, timeout, listener=None, limiter=None
+):
     """Make one pass over the chunks that are not correct yet (D7).
 
     ``current`` is the ``State`` to update; it is saved after every chunk
@@ -211,7 +219,7 @@ def run_pass(loaded, destination, current, state_dir, timeout, listener=None):
     consecutive_failures = 0
     for index in pending:
         chunk = loaded.chunks[index]
-        result = download_chunk(loaded, chunk, destination, timeout)
+        result = download_chunk(loaded, chunk, destination, timeout, limiter)
         if result is ChunkResult.CORRECT:
             consecutive_failures = 0
             state.set_chunk_state(current, index, state.CORRECT, state_dir)
@@ -241,17 +249,21 @@ def run_passes(
     max_retries,
     sleep=None,
     listener=None,
+    limiter=None,
 ):
     """Run the first pass and then up to ``max_retries`` retry passes (RF10, D7).
 
     Each retry pass waits first (``sleep``, ``time.sleep`` by default; it is
     injectable so tests do not wait) and works on the chunks not correct yet.
     Raises ``RetriesExhaustedError`` if some are still not correct at the end;
-    the state and the correct chunks are kept.
+    the state and the correct chunks are kept. A ``limiter`` is shared by all
+    the passes.
     """
     if sleep is None:
         sleep = time.sleep
-    run_pass(loaded, destination, current, state_dir, timeout, listener)
+    run_pass(
+        loaded, destination, current, state_dir, timeout, listener, limiter
+    )
     for attempt in range(1, max_retries + 1):
         pending = _count_not_correct(current)
         if pending == 0:
@@ -263,7 +275,9 @@ def run_passes(
                     attempt=attempt, max_retries=max_retries, pending=pending
                 )
             )
-        run_pass(loaded, destination, current, state_dir, timeout, listener)
+        run_pass(
+            loaded, destination, current, state_dir, timeout, listener, limiter
+        )
     remaining = _count_not_correct(current)
     if remaining:
         raise RetriesExhaustedError(

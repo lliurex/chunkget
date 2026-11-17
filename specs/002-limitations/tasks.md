@@ -88,7 +88,7 @@ Derivadas de `spec.md` y `plan.md`. Las referencias «D2», «P1», «sección 3
 
 ## Fase 3 — Orquestación de la descarga
 
-- [ ] **T11 — Propagar `limiter` por fragmentos y pasadas**
+- [x] **T11 — Propagar `limiter` por fragmentos y pasadas**
   - RF/RNF: RF-1, RF-5
   - Depende de: T10
   - Añadir `limiter=None` al final de `download_chunk`, `run_pass` y `run_passes` y pasarlo a `open_range`.

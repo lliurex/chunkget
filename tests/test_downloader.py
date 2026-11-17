@@ -1604,3 +1604,114 @@ def test_download_manifest_does_not_read_the_manifest_again(full_setup):
     downloader.download_manifest(loaded, destination, state_dir, timeout=5, max_retries=0)
     assert "/m.manifest" not in [r.path for r in server.requests]
     assert destination.read_bytes() == CONTENT
+
+
+# --- the rate limiter goes through chunks and passes (T11) ---
+
+from chunkget.ratelimit import RateLimiter
+
+
+class SpyLimiter:
+    """A limiter with a fixed capacity that records what is consumed."""
+
+    def __init__(self, capacity=30):
+        self.capacity = capacity
+        self.consumed = []
+
+    def max_read(self, size):
+        return min(size, self.capacity)
+
+    def consume(self, n):
+        self.consumed.append(n)
+
+
+def test_download_chunk_reads_through_the_limiter(chunk_setup):
+    manifest, destination, _server = chunk_setup
+    limiter = SpyLimiter(30)
+    result = downloader.download_chunk(
+        manifest, manifest.chunks[1], destination, 5, limiter=limiter
+    )
+    assert result is ChunkResult.CORRECT
+    assert destination.read_bytes()[100:200] == CONTENT[100:200]
+    assert sum(limiter.consumed) == 100
+    assert max(limiter.consumed) <= 30
+
+
+def test_download_chunk_without_limiter_is_unchanged(chunk_setup):
+    assert fetch_chunk(chunk_setup, 0) is ChunkResult.CORRECT
+
+
+def test_run_pass_charges_every_chunk_to_the_limiter(pass_setup):
+    manifest, destination, current, state_dir, _server = pass_setup
+    limiter = SpyLimiter()
+    downloader.run_pass(
+        manifest, destination, current, state_dir, 5, limiter=limiter
+    )
+    assert disk_states(pass_setup) == "CCCCC"
+    assert sum(limiter.consumed) == len(CONTENT)
+
+
+def test_run_passes_downloads_the_file_through_the_limiter(pass_setup):
+    manifest, destination, current, state_dir, _server = pass_setup
+    limiter = SpyLimiter()
+    downloader.run_passes(
+        manifest,
+        destination,
+        current,
+        state_dir,
+        5,
+        5,
+        sleep=lambda seconds: None,
+        limiter=limiter,
+    )
+    assert destination.read_bytes() == CONTENT
+    assert sum(limiter.consumed) == len(CONTENT)
+
+
+def test_retry_passes_use_the_same_limiter(pass_setup):
+    manifest, destination, current, state_dir, server = pass_setup
+    server.cut_connection_after("/image.iso", 10, times=1)
+    limiter = SpyLimiter()
+    downloader.run_passes(
+        manifest,
+        destination,
+        current,
+        state_dir,
+        5,
+        5,
+        sleep=lambda seconds: None,
+        limiter=limiter,
+    )
+    assert destination.read_bytes() == CONTENT
+    # The whole file went through the limiter, retry pass included.
+    assert sum(limiter.consumed) >= len(CONTENT)
+
+
+def test_run_passes_with_a_real_limiter_waits_what_the_rate_requires(pass_setup):
+    manifest, destination, current, state_dir, _server = pass_setup
+    now = [0.0]
+    sleeps = []
+
+    def sleep(seconds):
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    limiter = RateLimiter(25, clock=lambda: now[0], sleep=sleep)
+    downloader.run_passes(
+        manifest,
+        destination,
+        current,
+        state_dir,
+        5,
+        5,
+        sleep=lambda seconds: None,
+        limiter=limiter,
+    )
+    assert destination.read_bytes() == CONTENT
+    # 250 bytes at 25 B/s, minus the initial burst of 25 bytes.
+    assert sum(sleeps) == pytest.approx((len(CONTENT) - 25) / 25)
+
+
+def test_run_passes_without_limiter_is_unchanged(pass_setup):
+    assert run_passes(pass_setup) == []
+    assert pass_setup[1].read_bytes() == CONTENT
