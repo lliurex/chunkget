@@ -534,6 +534,51 @@ def test_open_range_rejects_invalid_urls():
         http.open_range("file:///etc/passwd", 0, 10, 5, total=1024)
 
 
+# --- open_range with a rate limiter (T10) ---
+
+
+def test_limited_open_range_delivers_the_requested_bytes(http_server):
+    url = http_server.serve("/file.bin", RANGE_DATA)
+    fake = SimulatedTime()
+    limiter = CountingLimiter(100, clock=fake.clock, sleep=fake.sleep)
+    with http.open_range(url, 100, 400, 5, total=1024, limiter=limiter) as stream:
+        assert read_in_blocks(stream, 4096) == RANGE_DATA[100:400]
+    assert limiter.total == 300
+
+
+def test_limited_open_range_waits_what_the_rate_requires(http_server):
+    url = http_server.serve("/file.bin", RANGE_DATA)
+    fake = SimulatedTime()
+    limiter = CountingLimiter(100, clock=fake.clock, sleep=fake.sleep)
+    with http.open_range(url, 0, 1024, 5, total=1024, limiter=limiter) as stream:
+        stream.read()
+    # 1024 bytes at 100 B/s, minus the initial burst of 100 bytes.
+    assert sum(fake.sleeps) == pytest.approx((1024 - 100) / 100)
+
+
+def test_limited_open_range_does_not_read_more_than_the_capacity(http_server):
+    url = http_server.serve("/file.bin", RANGE_DATA)
+    limiter = SpyLimiter(50)
+    with http.open_range(url, 0, 1024, 5, total=1024, limiter=limiter) as stream:
+        assert len(stream.read(4096)) == 50
+    assert limiter.consumed == [50]
+
+
+def test_open_range_without_limiter_is_unchanged(http_server):
+    url = http_server.serve("/file.bin", RANGE_DATA)
+    with http.open_range(url, 100, 200, 5, total=1024) as stream:
+        assert stream.read(4096) == RANGE_DATA[100:200]
+
+
+def test_limited_open_range_does_not_charge_a_rejected_response(http_server):
+    url = http_server.serve("/file.bin", RANGE_DATA)
+    http_server.respond_with_statuses("/file.bin", [404])
+    limiter = SpyLimiter(50)
+    with pytest.raises(NetworkError):
+        http.open_range(url, 0, 100, 5, total=1024, limiter=limiter)
+    assert limiter.consumed == []
+
+
 # --- open_range: validation and errors (T29) ---
 
 from chunkget.errors import NetworkError, ServerIncompatibleError

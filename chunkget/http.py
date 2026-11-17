@@ -249,10 +249,11 @@ def _open_classified(url, timeout, headers):
         ) from None
 
 
-def open_range(url, start, end, timeout, *, total):
+def open_range(url, start, end, timeout, *, total, limiter=None):
     """Request the bytes ``start`` (inclusive) to ``end`` (exclusive) of ``url``.
 
     ``total`` is the size of the whole resource according to the manifest.
+    With a ``limiter`` the stream is read at the rate it allows.
     Returns a stream of exactly ``end - start`` bytes. Errors are classified:
     ``ServerIncompatibleError`` if the server does not honour the range,
     ``RetryableError`` for transient failures and ``NetworkError`` for the rest.
@@ -271,7 +272,7 @@ def open_range(url, start, end, timeout, *, total):
     except BaseException:
         response.close()
         raise
-    return RangeStream(response, end - start)
+    return RangeStream(response, end - start, limiter)
 
 
 def _check_range_response(response, start, end, total):

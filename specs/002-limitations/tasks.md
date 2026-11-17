@@ -78,7 +78,7 @@ Derivadas de `spec.md` y `plan.md`. Las referencias «D2», «P1», «sección 3
   - `fetch_bytes(url, max_bytes, timeout, limiter=None)`: cada bloque se acota con `max_read` y se descuenta con `consume`.
   - Hecho cuando: `tests/test_http.py` comprueba, con servidor local y limitador simulado, que el contenido devuelto es idéntico, que el limitador ha consumido exactamente `len(contenido)` bytes y que, con `rate` menor que el tamaño del recurso, el tiempo simulado dormido cumple `≥ (tamaño − capacity) / rate`.
 
-- [ ] **T10 — `open_range` pasa el limitador**
+- [x] **T10 — `open_range` pasa el limitador**
   - RF/RNF: RF-1
   - Depende de: T06
   - `open_range(url, start, end, timeout, *, total, limiter=None)` construye `RangeStream` con él.
