@@ -30,3 +30,20 @@ class RateLimiter:
     def max_read(self, size):
         """Largest read, up to ``size`` bytes, that fits in one burst."""
         return min(size, self.capacity)
+
+    def consume(self, n):
+        """Account for ``n`` bytes just read, sleeping if the rate is exceeded.
+
+        The balance is refilled with the time elapsed (up to ``capacity``, so
+        idle time never builds up more than one burst of credit) and then
+        reduced by ``n``. A negative balance is a debt that is paid by
+        sleeping; the sleeping time is recovered by the next call.
+        """
+        now = self._clock()
+        self._tokens = min(
+            self.capacity, self._tokens + (now - self._last) * self.rate
+        )
+        self._last = now
+        self._tokens -= n
+        if self._tokens < 0:
+            self._sleep(-self._tokens / self.rate)

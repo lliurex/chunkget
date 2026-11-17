@@ -38,3 +38,78 @@ def test_creating_the_limiter_does_not_sleep_or_need_the_real_clock():
     calls = []
     RateLimiter(1000, clock=lambda: 0.0, sleep=calls.append)
     assert calls == []
+
+
+class FakeTime:
+    """A clock whose ``sleep`` advances it, so nothing really waits."""
+
+    def __init__(self):
+        self.now = 0.0
+        self.sleeps = []
+
+    def clock(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+def make_limiter(rate, fake, **kwargs):
+    return RateLimiter(rate, clock=fake.clock, sleep=fake.sleep, **kwargs)
+
+
+def test_consuming_the_whole_capacity_does_not_sleep():
+    fake = FakeTime()
+    limiter = make_limiter(1000, fake)
+    limiter.consume(limiter.capacity)
+    assert fake.sleeps == []
+
+
+def test_consuming_beyond_the_capacity_sleeps_the_debt():
+    fake = FakeTime()
+    limiter = make_limiter(1000, fake)
+    limiter.consume(1000)
+    limiter.consume(500)
+    assert fake.sleeps == [0.5]
+
+
+def test_time_slept_is_recovered_by_the_next_consume():
+    fake = FakeTime()
+    limiter = make_limiter(1000, fake)
+    limiter.consume(1000)
+    limiter.consume(500)  # sleeps 0.5 s: the debt is paid
+    limiter.consume(250)
+    assert fake.sleeps == [0.5, 0.25]
+
+
+def test_elapsed_time_refills_the_bucket():
+    fake = FakeTime()
+    limiter = make_limiter(1000, fake)
+    limiter.consume(1000)
+    fake.now += 0.5  # 500 bytes of credit
+    limiter.consume(500)
+    assert fake.sleeps == []
+
+
+def test_ten_thousand_bytes_take_what_the_rate_allows():
+    fake = FakeTime()
+    limiter = make_limiter(1000, fake)
+    for _ in range(40):
+        limiter.consume(250)
+    # 10 000 bytes at 1000 B/s, minus the 1000 bytes of the initial burst.
+    assert fake.now == 10 - 1
+    assert sum(fake.sleeps) == fake.now
+
+
+def test_consume_only_uses_the_injected_sleep(monkeypatch):
+    import time
+
+    def fail(seconds):
+        raise AssertionError("the real sleep was called")
+
+    monkeypatch.setattr(time, "sleep", fail)
+    fake = FakeTime()
+    limiter = make_limiter(10, fake)
+    limiter.consume(100)
+    assert fake.sleeps == [9.0]

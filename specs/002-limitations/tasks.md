@@ -38,7 +38,7 @@ Derivadas de `spec.md` y `plan.md`. Las referencias «D2», «P1», «sección 3
   - Crear `chunkget/ratelimit.py` con `RateLimiter(rate, clock=time.monotonic, sleep=time.sleep, burst_seconds=config.<constante>)`. Calcula `capacity = max(1, rate × ventana)`, saldo inicial lleno, y `max_read(size) = min(size, capacity)` (sección 3). Sin `consume` todavía. Sin importar `argparse` ni imprimir.
   - Hecho cuando: `tests/test_ratelimit.py` comprueba que con `rate=1` `max_read(1048576)` devuelve `1`; con `rate=1000` y ventana de 1 s devuelve `1000` para `size=5000` y `300` para `size=300`; con `rate` muy grande no recorta una lectura de 1 MiB; y que `tests/test_architecture.py` no detecta violaciones en `ratelimit.py`.
 
-- [ ] **T04 — `RateLimiter.consume`: espera por deuda**
+- [x] **T04 — `RateLimiter.consume`: espera por deuda**
   - RF/RNF: RF-4, RNF-5
   - Depende de: T03
   - Implementar `consume(n)` con los tres pasos de la sección 3: recargar con `min(capacity, tokens + (now − last) × rate)`, restar `n` y, si el saldo es negativo, llamar a `sleep(−tokens / rate)` sin tocar más estado.
