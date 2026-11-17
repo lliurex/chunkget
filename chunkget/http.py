@@ -311,6 +311,17 @@ def _source_error(url, error):
     )
 
 
+def _read_up_to(response, limit):
+    """Read at most ``limit`` bytes of ``response`` in blocks of the buffer size."""
+    data = bytearray()
+    while len(data) < limit:
+        block = response.read(min(config.BUFFER_SIZE, limit - len(data)))
+        if not block:
+            break
+        data += block
+    return bytes(data)
+
+
 def fetch_bytes(url, max_bytes, timeout):
     """Read a small resource into memory.
 
@@ -322,7 +333,7 @@ def fetch_bytes(url, max_bytes, timeout):
             length = response.headers.get("Content-Length")
             if length is not None and length.isdigit() and int(length) > max_bytes:
                 raise _too_large(max_bytes)
-            data = response.read(max_bytes + 1)
+            data = _read_up_to(response, max_bytes + 1)
             # read(n) does not raise IncompleteRead when the body is cut.
             if length is not None and length.isdigit() and len(data) < int(length):
                 raise http.client.IncompleteRead(data, int(length) - len(data))

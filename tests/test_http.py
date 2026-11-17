@@ -293,6 +293,100 @@ def test_fetch_bytes_rejects_other_schemes():
         http.fetch_bytes("file:///etc/passwd", LIMIT, 5)
 
 
+# --- fetch_bytes reads in blocks (T08) ---
+
+
+class BodyResponse:
+    """A response served in whatever block sizes it is asked for."""
+
+    def __init__(self, data, content_length=None):
+        self._data = data
+        self._position = 0
+        self.requested = []
+        self.headers = {}
+        if content_length is not None:
+            self.headers["Content-Length"] = str(content_length)
+
+    def read(self, size=-1):
+        self.requested.append(size)
+        if size is None or size < 0:
+            size = len(self._data)
+        block = self._data[self._position : self._position + size]
+        self._position += len(block)
+        return block
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc_info):
+        return False
+
+
+@pytest.fixture
+def served_body(monkeypatch):
+    """Make ``open_url`` return the given ``BodyResponse``."""
+
+    def serve(response):
+        monkeypatch.setattr(http, "open_url", lambda url, timeout, headers=None: response)
+        return response
+
+    return serve
+
+
+def test_fetch_bytes_reads_in_blocks_of_the_buffer_size(monkeypatch, served_body):
+    monkeypatch.setattr(config, "BUFFER_SIZE", 10)
+    data = big_data(95)
+    response = served_body(BodyResponse(data))
+    assert http.fetch_bytes("http://x/m", LIMIT, 5) == data
+    assert response.requested
+    assert all(0 < size <= 10 for size in response.requested)
+
+
+def test_fetch_bytes_returns_a_resource_larger_than_the_buffer(monkeypatch, http_server):
+    monkeypatch.setattr(config, "BUFFER_SIZE", 10)
+    data = big_data(95)
+    url = http_server.serve("/m.json", data)
+    assert http.fetch_bytes(url, LIMIT, 5) == data
+
+
+def test_fetch_bytes_over_the_limit_without_length_stops_after_the_limit(
+    monkeypatch, served_body
+):
+    monkeypatch.setattr(config, "BUFFER_SIZE", 10)
+    response = served_body(BodyResponse(big_data(1000)))
+    with pytest.raises(ManifestInvalidError) as excinfo:
+        http.fetch_bytes("http://x/m", 25, 5)
+    assert excinfo.value.exit_code == ExitCode.MANIFEST_INVALID
+    assert "25" in str(excinfo.value)
+    assert sum(response.requested) == 26  # the limit plus the byte that proves it
+
+
+def test_fetch_bytes_over_the_limit_is_detected_for_a_larger_resource(
+    monkeypatch, http_server
+):
+    monkeypatch.setattr(config, "BUFFER_SIZE", 10)
+    url = http_server.serve("/m.json", big_data(101))
+    with pytest.raises(ManifestInvalidError):
+        http.fetch_bytes(url, 100, 5)
+
+
+def test_fetch_bytes_truncated_body_is_a_source_error_when_read_in_blocks(
+    monkeypatch, http_server
+):
+    monkeypatch.setattr(config, "BUFFER_SIZE", 10)
+    url = http_server.serve("/m.json", b"x" * 1000)
+    http_server.cut_connection_after("/m.json", 35)
+    with pytest.raises(SourceError):
+        http.fetch_bytes(url, LIMIT, 5)
+
+
+def test_fetch_bytes_short_body_with_length_is_a_source_error(monkeypatch, served_body):
+    monkeypatch.setattr(config, "BUFFER_SIZE", 10)
+    served_body(BodyResponse(big_data(40), content_length=100))
+    with pytest.raises(SourceError):
+        http.fetch_bytes("http://x/m", LIMIT, 5)
+
+
 # --- open_range: successful request (T28) ---
 
 import chunkget

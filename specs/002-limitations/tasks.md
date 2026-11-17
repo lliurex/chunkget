@@ -66,7 +66,7 @@ Derivadas de `spec.md` y `plan.md`. Las referencias «D2», «P1», «sección 3
   - Verificar que una excepción lanzada dentro de `sleep` (como la de `InterruptedByUser`) atraviesa `RangeStream.read` sin convertirse en `RetryableError`, y que un corte de red en la lectura siguiente se clasifica igual que sin límite (D4).
   - Hecho cuando: `tests/test_http.py` comprueba que con un `sleep` simulado que lanza `InterruptedByUser`, `read` propaga esa misma excepción (no `RetryableError`); y que un `OSError` de la respuesta tras una espera produce `RetryableError`, igual que en una prueba sin limitador.
 
-- [ ] **T08 — `fetch_bytes` en bloques (sin limitador)**
+- [x] **T08 — `fetch_bytes` en bloques (sin limitador)**
   - RF/RNF: RF-8, RF-10, RNF-6
   - Depende de: —
   - Refactor previo: `fetch_bytes` deja de usar `read(max_bytes + 1)` y lee en bloques de `config.BUFFER_SIZE` hasta `max_bytes + 1`, conservando las comprobaciones de `Content-Length`, de lectura incompleta y de tamaño máximo (D2).
