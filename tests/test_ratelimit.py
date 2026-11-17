@@ -113,3 +113,106 @@ def test_consume_only_uses_the_injected_sleep(monkeypatch):
     limiter = make_limiter(10, fake)
     limiter.consume(100)
     assert fake.sleeps == [9.0]
+
+
+# Properties P1 to P5 of plan 002, section 3.
+
+
+def test_p2_a_long_pause_does_not_build_up_credit():
+    fake = FakeTime()
+    limiter = make_limiter(1000, fake)
+    limiter.consume(1000)
+    fake.now += 60  # a network cut, a retry wait...
+    limiter.consume(limiter.capacity)
+    assert fake.sleeps == []  # one burst of credit is available
+    limiter.consume(1)
+    assert fake.sleeps == [0.001]  # but no more than one
+
+
+def test_p2_a_pause_longer_than_the_window_gives_the_same_credit_as_the_window():
+    short, long = FakeTime(), FakeTime()
+    limiters = [make_limiter(1000, short), make_limiter(1000, long)]
+    for limiter in limiters:
+        limiter.consume(1000)
+    short.now += 1
+    long.now += 3600
+    for limiter in limiters:
+        limiter.consume(3000)
+    assert short.sleeps == long.sleeps == [2.0]
+
+
+def test_p3_a_download_that_fits_in_the_capacity_never_sleeps():
+    fake = FakeTime()
+    limiter = make_limiter(1000, fake)
+    for size in (100, 200, 300, 399):
+        limiter.consume(size)
+    assert fake.sleeps == []
+
+
+def test_p3_a_huge_rate_never_sleeps():
+    fake = FakeTime()
+    limiter = make_limiter(999999999 * MIB, fake)
+    for _ in range(100):
+        limiter.consume(MIB)
+    assert fake.sleeps == []
+
+
+def test_p4_no_wait_is_longer_than_the_burst_window():
+    import random
+
+    rng = random.Random(1234)
+    for burst_seconds in (1, 0.05, 3):
+        fake = FakeTime()
+        limiter = make_limiter(1000, fake, burst_seconds=burst_seconds)
+        for _ in range(500):
+            fake.now += rng.choice((0, 0, 0.001, 0.2, 5))
+            limiter.consume(rng.randint(1, limiter.capacity))
+        assert fake.sleeps
+        assert max(fake.sleeps) <= burst_seconds + 1e-9
+
+
+def test_p5_only_the_injected_clock_is_used(monkeypatch):
+    import time
+
+    def fail():
+        raise AssertionError("the wall clock was read")
+
+    monkeypatch.setattr(time, "time", fail)
+    fake = FakeTime()
+    limiter = make_limiter(1000, fake)
+    for _ in range(10):
+        limiter.consume(500)
+    assert fake.now > 0
+
+
+def test_p5_the_default_clock_is_monotonic():
+    import time
+
+    limiter = RateLimiter(1000)
+    assert limiter._clock is time.monotonic
+    assert limiter._sleep is time.sleep
+
+
+def test_p5_a_clock_that_does_not_move_never_gives_credit():
+    sleeps = []
+    limiter = RateLimiter(1000, clock=lambda: 5.0, sleep=sleeps.append)
+    limiter.consume(1000)
+    limiter.consume(500)
+    limiter.consume(500)
+    assert sleeps == [0.5, 1.0]  # the debt grows, nothing is forgiven
+
+
+def test_p1_average_never_exceeds_the_rate_plus_one_burst():
+    import random
+
+    rng = random.Random(42)
+    for rate, burst_seconds in ((1000, 1), (37, 1), (5000, 0.05)):
+        fake = FakeTime()
+        limiter = make_limiter(rate, fake, burst_seconds=burst_seconds)
+        total = 0
+        for _ in range(1000):
+            fake.now += rng.choice((0, 0, 0, 0.01, 0.5, 20))
+            n = rng.randint(1, limiter.capacity)
+            limiter.consume(n)
+            total += n
+            assert total <= rate * fake.now + limiter.capacity + 1e-6

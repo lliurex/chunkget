@@ -44,7 +44,7 @@ Derivadas de `spec.md` y `plan.md`. Las referencias «D2», «P1», «sección 3
   - Implementar `consume(n)` con los tres pasos de la sección 3: recargar con `min(capacity, tokens + (now − last) × rate)`, restar `n` y, si el saldo es negativo, llamar a `sleep(−tokens / rate)` sin tocar más estado.
   - Hecho cuando: `tests/test_ratelimit.py`, con reloj y `sleep` simulados (el `sleep` simulado avanza el reloj), comprueba que a `rate=1000` el consumo de `capacity` bytes seguidos no duerme, que el siguiente `consume(500)` duerme `0.5` s exactamente, y que 10 000 bytes consumidos en lecturas de 250 duran, en tiempo simulado, `10 − 1` s (P1). Ningún test llama al `sleep` real.
 
-- [ ] **T05 — Propiedades P2 a P5 del limitador**
+- [x] **T05 — Propiedades P2 a P5 del limitador**
   - RF/RNF: RF-4, RF-8, RNF-5 (casos límite «corte de red», «límite mayor que el fichero» y «cambios de hora»)
   - Depende de: T04
   - Solo tests (más los ajustes que revelen). Verifican las propiedades de la sección 3 con el reloj simulado.
