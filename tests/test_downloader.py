@@ -1920,3 +1920,92 @@ def test_download_does_not_limit_the_verification_of_the_whole_file(limited_down
     run_download(setup, str(setup["local_manifest"]), limiter=limiter)
     # Hashing the final file reads the disk, not the network: nothing extra.
     assert sum(limiter.consumed) == len(FILE_DATA)
+
+
+# --- chunks downloaded again after a wrong hash use the limiter (T14) ---
+
+
+def corrupt_chunk_3_once(server):
+    """Corrupt bytes 300-310 until another request arrives after chunk 3's."""
+    server.corrupt_range("/image.iso", 300, 310)
+
+    def hook(n):
+        if n >= 5:  # chunk 3 was request 4: it was served corrupted
+            server.corruptions.pop("/image.iso", None)
+
+    server.on_request("/image.iso", hook)
+
+
+def download_loaded(setup, destination, state_dir, **kwargs):
+    return downloader.download_manifest(
+        setup["loaded"],
+        destination,
+        state_dir,
+        timeout=5,
+        sleep=lambda seconds: None,
+        **kwargs,
+    )
+
+
+def test_a_chunk_repeated_after_a_wrong_hash_is_charged_again(
+    limited_download, http_server
+):
+    setup = limited_download
+    corrupt_chunk_3_once(http_server)
+    fake = SimulatedTime()
+    limiter = CountingLimiter(500, clock=fake.clock, sleep=fake.sleep)
+    download_loaded(setup, setup["destination"], setup["state_dir"], limiter=limiter)
+    assert setup["destination"].read_bytes() == FILE_DATA
+    chunk_3 = [r for r in http_server.requests if r.range == "bytes=300-399"]
+    assert len(chunk_3) == 2  # the chunk really was downloaded twice
+    assert limiter.total == len(FILE_DATA) + 100
+    assert limiter.total > len(FILE_DATA)
+    assert sum(fake.sleeps) == pytest.approx((limiter.total - limiter.capacity) / 500)
+
+
+def test_a_limited_download_ends_in_the_same_state_as_an_unlimited_one(
+    limited_download, http_server, tmp_path
+):
+    setup = limited_download
+    corrupt_chunk_3_once(http_server)
+    unlimited_destination = tmp_path / "out" / "unlimited.iso"
+    unlimited_state_dir = tmp_path / "state_unlimited"
+    download_loaded(setup, unlimited_destination, unlimited_state_dir)
+
+    corrupt_chunk_3_once(http_server)
+    fake = SimulatedTime()
+    limiter = RateLimiter(500, clock=fake.clock, sleep=fake.sleep)
+    download_loaded(setup, setup["destination"], setup["state_dir"], limiter=limiter)
+
+    loaded = setup["loaded"]
+    unlimited = state_module.load_state(unlimited_state_dir, loaded, unlimited_destination)
+    limited = state_module.load_state(setup["state_dir"], loaded, setup["destination"])
+    assert limited.chunk_states == unlimited.chunk_states == "C" * 10
+    assert limited.status == unlimited.status == state_module.COMPLETED
+    assert setup["destination"].read_bytes() == unlimited_destination.read_bytes()
+
+
+def test_a_chunk_that_never_validates_fails_the_same_way_with_a_limiter(
+    limited_download, http_server, tmp_path
+):
+    setup = limited_download
+    http_server.corrupt_range("/image.iso", 300, 310)
+    with pytest.raises(RetriesExhaustedError) as unlimited_error:
+        download_loaded(
+            setup, tmp_path / "out" / "a.iso", tmp_path / "state_a", max_retries=2
+        )
+
+    limiter = CountingLimiter(500, clock=lambda: 0.0, sleep=lambda seconds: None)
+    with pytest.raises(RetriesExhaustedError) as limited_error:
+        download_loaded(
+            setup,
+            setup["destination"],
+            setup["state_dir"],
+            max_retries=2,
+            limiter=limiter,
+        )
+    assert limited_error.value.exit_code == unlimited_error.value.exit_code
+    assert limited_error.value.exit_code == ExitCode.RETRIES_EXHAUSTED
+    assert str(limited_error.value) == str(unlimited_error.value)
+    # Chunk 3 was downloaded in the first pass and in the two retry passes.
+    assert limiter.total == 9 * 100 + 3 * 100

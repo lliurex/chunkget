@@ -106,7 +106,7 @@ Derivadas de `spec.md` y `plan.md`. Las referencias «D2», «P1», «sección 3
   - Añadir `limiter=None` al final de `download` y `download_manifest` y pasarlo hacia abajo. `download` usa el mismo limitador para el manifest y los fragmentos.
   - Hecho cuando: `tests/test_downloader.py` descarga con `download` un fichero de varios fragmentos desde un manifest por URL local con un limitador simulado y comprueba: fichero final idéntico al original, bytes consumidos = tamaño del manifest + tamaño del fichero, y tiempo simulado dormido `≥ (consumidos − capacity) / rate`.
 
-- [ ] **T14 — Fragmentos repetidos por hash incorrecto**
+- [x] **T14 — Fragmentos repetidos por hash incorrecto**
   - RF/RNF: RF-5, RF-10
   - Depende de: T13
   - Solo test (más ajustes si falla): ningún camino de reintento se salta el limitador.
