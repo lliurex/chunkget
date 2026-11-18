@@ -140,7 +140,7 @@ Derivadas de `spec.md` y `plan.md`. Las referencias «D2», «P1», «sección 3
   - En `_run_download`: si `args.limit_rate` es `None`, no se crea limitador; si no, se crea **uno** y se pasa a `obtain_manifest` y a `download_manifest` (D3).
   - Hecho cuando: `tests/test_cli_download.py` comprueba con `monkeypatch` que con `--limit-rate 2M` se construye exactamente un `RateLimiter` con `rate == 2*1048576` y que ese mismo objeto llega a `obtain_manifest` y `download_manifest`; y que sin la opción ambos reciben `limiter=None`.
 
-- [ ] **T19 — Mensaje informativo del límite efectivo**
+- [x] **T19 — Mensaje informativo del límite efectivo**
   - RF/RNF: RF-9, RF-8, RNF-2
   - Depende de: T18
   - Imprimir una sola línea al inicio, antes de leer el manifest, con el límite en forma legible y `/s` (D6), por el mismo canal que el resto de mensajes del reporter. Nada sin límite.

@@ -786,3 +786,121 @@ def test_a_confirmation_does_not_build_another_limiter(
     assert code == 0
     assert len(limiters) == 1  # asked once, called again with the same limiter
     assert (env / "image.iso").read_bytes() == CONTENT
+
+
+# --- the message with the effective limit (T19) ---
+
+
+@pytest.fixture
+def instant_limiter(monkeypatch):
+    """Limiters that never really wait: these tests are about the message."""
+
+    class Instant(ratelimit.RateLimiter):
+        def __init__(self, rate, **kwargs):
+            super().__init__(rate, sleep=lambda seconds: None, **kwargs)
+
+    monkeypatch.setattr(ratelimit, "RateLimiter", Instant)
+
+
+def limit_lines(err):
+    return [line for line in err.splitlines() if "Limiting" in line]
+
+
+@pytest.mark.parametrize(
+    "text, shown",
+    [
+        ("1", "1 B/s"),
+        ("500000", "488.3 KiB/s"),
+        ("512K", "512.0 KiB/s"),
+        ("2M", "2.0 MiB/s"),
+        ("2m", "2.0 MiB/s"),
+        ("1024M", "1.0 GiB/s"),
+    ],
+)
+def test_the_limit_is_announced_in_a_readable_form(env, served, capsys, text, shown, instant_limiter):
+    _server, path, _url = served
+    code, out, err = run(capsys, "download", str(path), "--limit-rate", text)
+    assert code == 0
+    assert limit_lines(err) == ["Limiting download speed to " + shown]
+
+
+def test_the_message_is_a_single_line_before_the_progress(env, served, capsys, instant_limiter):
+    _server, path, _url = served
+    code, out, err = run(capsys, "download", str(path), "--limit-rate", "2M")
+    assert code == 0
+    lines = err.splitlines()
+    assert lines[0] == "Limiting download speed to 2.0 MiB/s"
+    assert sum("Limiting" in line for line in lines) == 1
+    assert all("Limiting" not in line for line in lines[1:])
+    assert lines[1].startswith("Downloading image.iso: chunk 1/5")
+
+
+def test_the_message_goes_to_stderr_and_stdout_is_unchanged(env, served, capsys, instant_limiter):
+    _server, path, _url = served
+    code, out, err = run(capsys, "download", str(path), "--limit-rate", "2M")
+    assert code == 0
+    assert out == "Download completed: image.iso\n"
+    assert "Limiting" in err
+
+
+def test_the_message_comes_before_the_manifest_is_read(env, http_server, capsys, instant_limiter):
+    code, out, err = run(
+        capsys,
+        "download",
+        http_server.url("/missing.manifest"),
+        "--limit-rate",
+        "2M",
+    )
+    assert code == 3
+    lines = err.splitlines()
+    assert lines[0] == "Limiting download speed to 2.0 MiB/s"
+    assert lines[-1].startswith("chunkget: error: ")
+
+
+def test_without_a_limit_there_is_no_message(env, served, capsys):
+    _server, path, _url = served
+    code, out, err = run(capsys, "download", str(path))
+    assert code == 0
+    assert "Limiting" not in err
+    assert "/s" not in err
+
+
+def test_an_invalid_limit_prints_no_message(env, served, capsys):
+    _server, path, _url = served
+    code, out, err = run(capsys, "download", str(path), "--limit-rate=0")
+    assert code == 2
+    assert "Limiting" not in err
+
+
+def test_the_message_is_printed_once_even_if_a_confirmation_is_asked(
+    env, served, capsys, monkeypatch, instant_limiter
+):
+    _server, path, _url = served
+    (env / "image.iso").write_bytes(b"something else")
+    monkeypatch.setattr(cli, "_is_interactive", lambda: True)
+    monkeypatch.setattr(cli, "_ask", lambda prompt: "y")
+    code, out, err = run(capsys, "download", str(path), "--limit-rate", "2M")
+    assert code == 0
+    assert len(limit_lines(err)) == 1
+
+
+def test_the_message_is_translatable(env, served, capsys, instant_limiter):
+    import gettext
+
+    from chunkget import i18n
+
+    class Marked(gettext.NullTranslations):
+        def gettext(self, message):
+            return "[tr] " + message
+
+    _server, path, _url = served
+    previous = i18n.get_translation()
+    i18n.set_translation(Marked())
+    try:
+        code, out, err = run(capsys, "download", str(path), "--limit-rate", "2M")
+    finally:
+        i18n.set_translation(previous)
+    assert code == 0
+    assert err.splitlines()[0] == "[tr] Limiting download speed to {rate}/s".format(
+        rate="2.0 MiB"
+    )

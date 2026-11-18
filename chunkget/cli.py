@@ -455,6 +455,12 @@ class _DownloadReporter:
             sys.stderr.write(line + "\n")
         sys.stderr.flush()
 
+    def announce_rate_limit(self, rate):
+        """Tell the user the speed limit that is applied (RF-9)."""
+        self._message(
+            _("Limiting download speed to {rate}/s").format(rate=_format_size(rate))
+        )
+
     def finish(self):
         """End a progress line that is still being rewritten."""
         if self._open_line:
@@ -512,6 +518,7 @@ def _run_download(args, reporter):
     limiter = None
     if args.limit_rate is not None:
         limiter = ratelimit.RateLimiter(args.limit_rate)
+        reporter.announce_rate_limit(args.limit_rate)
     # The questions are asked when the core reports the conflict; it is then
     # called again with the answer already given.
     overwrite_manifest = args.yes
