@@ -158,7 +158,7 @@ Derivadas de `spec.md` y `plan.md`. Las referencias «D2», «P1», «sección 3
   - Solo tests (más ajustes si fallan).
   - Hecho cuando: `tests/test_cli_download.py` interrumpe una descarga con `--limit-rate 1M` y comprueba que (a) reanudar sin la opción no construye ningún limitador ni llama a `sleep`; (b) reanudar con `--limit-rate 3M` construye un limitador con `3*1048576`; y (c) en ambos casos solo se solicitan al servidor los fragmentos pendientes.
 
-- [ ] **T22 — Interrupción durante una espera del limitador**
+- [x] **T22 — Interrupción durante una espera del limitador**
   - RF/RNF: RF-11
   - Depende de: T07, T18
   - Test en el estilo de `tests/test_cli_signals.py`: la CLI recibe SIGINT mientras el limitador está en `sleep`.
