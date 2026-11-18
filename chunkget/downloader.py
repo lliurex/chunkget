@@ -341,16 +341,19 @@ def download(
     overwrite_manifest=False,
     sleep=None,
     listener=None,
+    limiter=None,
 ):
     """Download the file described by the manifest ``source`` (RF6 to RF11).
 
     ``source`` is a local path or an ``http(s)`` URL. Returns the path of
     the destination. A download that was interrupted is resumed: only the
     chunks not verified yet are requested (RF8). The questions to the user
-    are already answered in ``overwrite`` and ``overwrite_manifest``.
+    are already answered in ``overwrite`` and ``overwrite_manifest``. A
+    ``limiter`` limits the whole transfer: the manifest, if it comes from a
+    URL, and the chunks.
     """
     loaded = obtain_manifest(
-        source, timeout, manifest_file, overwrite_manifest, listener
+        source, timeout, manifest_file, overwrite_manifest, listener, limiter
     )
     return download_manifest(
         loaded,
@@ -362,6 +365,7 @@ def download(
         overwrite,
         sleep,
         listener,
+        limiter,
     )
 
 
@@ -375,12 +379,14 @@ def download_manifest(
     overwrite=False,
     sleep=None,
     listener=None,
+    limiter=None,
 ):
     """Download the file described by an already validated manifest.
 
     The second half of ``download``: it lets a caller that has to ask the
     user about the destination call it again without reading the manifest
-    again.
+    again. A caller that limits the rate passes the same ``limiter`` it gave
+    to ``obtain_manifest``.
     """
     if destination is None:
         destination = config.default_destination(loaded.name)
@@ -409,7 +415,15 @@ def download_manifest(
                 )
             )
         run_passes(
-            loaded, destination, current, directory, timeout, max_retries, sleep, listener
+            loaded,
+            destination,
+            current,
+            directory,
+            timeout,
+            max_retries,
+            sleep,
+            listener,
+            limiter,
         )
         verify_global_hash(loaded, destination, current, directory, listener)
     return destination

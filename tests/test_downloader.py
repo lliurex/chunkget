@@ -1797,3 +1797,126 @@ def test_obtain_manifest_without_limiter_is_unchanged(
     manifest, path = manifest_file
     url = http_server.serve("/m.manifest", path.read_bytes())
     assert downloader.obtain_manifest(url, 5) == manifest
+
+
+# --- the rate limiter goes through download and download_manifest (T13) ---
+
+FILE_DATA = bytes((index * 7) % 251 for index in range(1000))
+
+
+class CountingLimiter(RateLimiter):
+    """A real limiter that also remembers how many bytes it was charged."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.total = 0
+
+    def consume(self, n):
+        self.total += n
+        super().consume(n)
+
+
+class SimulatedTime:
+    """A clock whose ``sleep`` advances it, so nothing really waits."""
+
+    def __init__(self):
+        self.now = 0.0
+        self.sleeps = []
+
+    def clock(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+@pytest.fixture
+def limited_download(tmp_path, http_server):
+    """A 1000-byte file in 10 chunks, with its manifest served at a URL."""
+    source_dir = tmp_path / "src"
+    source_dir.mkdir()
+    source = source_dir / "image.iso"
+    source.write_bytes(FILE_DATA)
+    file_url = http_server.serve("/image.iso", FILE_DATA)
+    loaded = manifest_builder.build_manifest(source, file_url, chunk_size=100)
+    manifest_bytes = loaded.to_json().encode("utf-8")
+    manifest_url = http_server.serve("/m.manifest", manifest_bytes)
+    local_manifest = tmp_path / "local.manifest"
+    local_manifest.write_bytes(manifest_bytes)
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    return {
+        "loaded": loaded,
+        "manifest_bytes": manifest_bytes,
+        "manifest_url": manifest_url,
+        "local_manifest": local_manifest,
+        "destination": out_dir / "image.iso",
+        "state_dir": tmp_path / "state",
+        "saved_manifest": tmp_path / "saved.manifest",
+    }
+
+
+def run_download(setup, source, **kwargs):
+    return downloader.download(
+        source,
+        setup["destination"],
+        setup["state_dir"],
+        timeout=5,
+        manifest_file=setup["saved_manifest"],
+        sleep=lambda seconds: None,
+        **kwargs,
+    )
+
+
+def test_download_limits_the_manifest_and_the_chunks_with_one_limiter(
+    limited_download,
+):
+    setup = limited_download
+    fake = SimulatedTime()
+    limiter = CountingLimiter(500, clock=fake.clock, sleep=fake.sleep)
+    run_download(setup, setup["manifest_url"], limiter=limiter)
+    total = len(setup["manifest_bytes"]) + len(FILE_DATA)
+    assert setup["destination"].read_bytes() == FILE_DATA
+    assert limiter.total == total
+    assert setup["saved_manifest"].read_bytes() == setup["manifest_bytes"]
+    assert sum(fake.sleeps) >= (total - limiter.capacity) / 500
+    assert sum(fake.sleeps) == pytest.approx((total - limiter.capacity) / 500)
+
+
+def test_download_with_a_local_manifest_only_charges_the_chunks(limited_download):
+    setup = limited_download
+    limiter = SpyLimiter(50)
+    run_download(setup, str(setup["local_manifest"]), limiter=limiter)
+    assert setup["destination"].read_bytes() == FILE_DATA
+    assert sum(limiter.consumed) == len(FILE_DATA)
+
+
+def test_download_manifest_charges_the_chunks(limited_download):
+    setup = limited_download
+    limiter = SpyLimiter(50)
+    downloader.download_manifest(
+        setup["loaded"],
+        setup["destination"],
+        setup["state_dir"],
+        timeout=5,
+        sleep=lambda seconds: None,
+        limiter=limiter,
+    )
+    assert setup["destination"].read_bytes() == FILE_DATA
+    assert sum(limiter.consumed) == len(FILE_DATA)
+    assert max(limiter.consumed) <= 50
+
+
+def test_download_without_limiter_is_unchanged(limited_download):
+    setup = limited_download
+    run_download(setup, setup["manifest_url"])
+    assert setup["destination"].read_bytes() == FILE_DATA
+
+
+def test_download_does_not_limit_the_verification_of_the_whole_file(limited_download):
+    setup = limited_download
+    limiter = SpyLimiter(50)
+    run_download(setup, str(setup["local_manifest"]), limiter=limiter)
+    # Hashing the final file reads the disk, not the network: nothing extra.
+    assert sum(limiter.consumed) == len(FILE_DATA)

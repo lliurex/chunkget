@@ -100,7 +100,7 @@ Derivadas de `spec.md` y `plan.md`. Las referencias «D2», «P1», «sección 3
   - Añadir `limiter=None` al final de `read_manifest`, `resolve_manifest` y `obtain_manifest` y pasarlo a `fetch_bytes`.
   - Hecho cuando: `tests/test_downloader.py` comprueba que `obtain_manifest` con una URL local y un limitador simulado consume del limitador los bytes del manifest, y que con un manifest en ruta local no consume nada.
 
-- [ ] **T13 — Propagar `limiter` por `download` y `download_manifest`**
+- [x] **T13 — Propagar `limiter` por `download` y `download_manifest`**
   - RF/RNF: RF-1, RF-4, RF-5
   - Depende de: T11, T12
   - Añadir `limiter=None` al final de `download` y `download_manifest` y pasarlo hacia abajo. `download` usa el mismo limitador para el manifest y los fragmentos.
