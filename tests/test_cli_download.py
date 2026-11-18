@@ -904,3 +904,126 @@ def test_the_message_is_translatable(env, served, capsys, instant_limiter):
     assert err.splitlines()[0] == "[tr] Limiting download speed to {rate}/s".format(
         rate="2.0 MiB"
     )
+
+
+# --- complete downloads through the CLI with a limit (T20) ---
+
+
+@pytest.fixture
+def simulated_limiters(monkeypatch):
+    """Limiters with a simulated clock: ``sleep`` advances it and records."""
+    created = []
+
+    class Simulated(ratelimit.RateLimiter):
+        def __init__(self, rate, **kwargs):
+            self.now = 0.0
+            self.sleeps = []
+            self.total = 0
+            super().__init__(rate, clock=self._clock, sleep=self._sleep, **kwargs)
+            created.append(self)
+
+        def _clock(self):
+            return self.now
+
+        def _sleep(self, seconds):
+            self.sleeps.append(seconds)
+            self.now += seconds
+
+        def consume(self, n):
+            self.total += n
+            super().consume(n)
+
+    monkeypatch.setattr(ratelimit, "RateLimiter", Simulated)
+    return created
+
+
+def test_a_limited_download_by_manifest_url_is_complete(
+    env, served, capsys, simulated_limiters
+):
+    _server, path, manifest_url = served
+    code, out, err = run(capsys, "download", manifest_url, "--limit-rate", "1M")
+    assert code == 0
+    assert (env / "image.iso").read_bytes() == CONTENT
+    assert (env / "image.iso.chunkget.manifest").read_bytes() == path.read_bytes()
+    assert out.splitlines() == [
+        "Manifest saved: image.iso.chunkget.manifest",
+        "Download completed: image.iso",
+    ]
+    [limiter] = simulated_limiters
+    assert limiter.total == len(path.read_bytes()) + len(CONTENT)
+    # Everything fits in the first burst of 1 MiB: no waiting at all.
+    assert limiter.sleeps == []
+
+
+def test_a_slow_limit_makes_the_download_wait_what_the_rate_requires(
+    env, served, capsys, simulated_limiters
+):
+    _server, path, manifest_url = served
+    code, out, err = run(capsys, "download", manifest_url, "--limit-rate", "100")
+    assert code == 0
+    assert (env / "image.iso").read_bytes() == CONTENT
+    [limiter] = simulated_limiters
+    total = len(path.read_bytes()) + len(CONTENT)
+    assert limiter.total == total
+    assert limiter.capacity == 100
+    assert sum(limiter.sleeps) == pytest.approx((total - limiter.capacity) / 100)
+    assert limiter.now == pytest.approx(sum(limiter.sleeps))
+
+
+def test_a_limited_download_of_a_local_manifest_waits_only_for_the_chunks(
+    env, served, capsys, simulated_limiters
+):
+    _server, path, _url = served
+    code, out, err = run(capsys, "download", str(path), "--limit-rate", "100")
+    assert code == 0
+    [limiter] = simulated_limiters
+    assert limiter.total == len(CONTENT)
+    assert sum(limiter.sleeps) == pytest.approx((len(CONTENT) - 100) / 100)
+
+
+def test_a_chunk_with_a_wrong_hash_ends_the_same_way_with_a_limit(
+    env, served, capsys, fast, simulated_limiters, tmp_path
+):
+    server, path, _url = served
+    server.corrupt_range("/image.iso", 50, 60)
+    plain = run(capsys, "download", str(path), "--max-retries", "2", "-o", "plain.iso")
+    limited = run(
+        capsys,
+        "download",
+        str(path),
+        "--max-retries",
+        "2",
+        "--limit-rate",
+        "1M",
+        "-o",
+        "limited.iso",
+    )
+    assert plain[0] == limited[0] == 7
+    assert plain[1] == limited[1] == ""
+    assert error_lines(plain[2]) == error_lines(limited[2])
+    assert error_lines(limited[2]) == [
+        PREFIX + "Download incomplete: 1 chunk still failed after 2 retry passes. "
+        "Run the command again to resume."
+    ]
+    # The chunk that failed was downloaded again (3 passes), and charged again.
+    [limiter] = simulated_limiters
+    assert limiter.total == 4 * 50 + 3 * 50
+
+
+def test_a_wrong_hash_that_is_fixed_by_a_retry_succeeds_with_a_limit(
+    env, served, capsys, fast, simulated_limiters
+):
+    server, path, _url = served
+    server.corrupt_range("/image.iso", 50, 60)
+
+    def hook(n):
+        if n >= 3:  # chunk 1 was request 2: it was served corrupted
+            server.corruptions.pop("/image.iso", None)
+
+    server.on_request("/image.iso", hook)
+    code, out, err = run(capsys, "download", str(path), "--limit-rate", "1M")
+    assert code == 0
+    assert (env / "image.iso").read_bytes() == CONTENT
+    assert out == "Download completed: image.iso\n"
+    [limiter] = simulated_limiters
+    assert limiter.total == len(CONTENT) + 50

@@ -146,7 +146,7 @@ Derivadas de `spec.md` y `plan.md`. Las referencias «D2», «P1», «sección 3
   - Imprimir una sola línea al inicio, antes de leer el manifest, con el límite en forma legible y `/s` (D6), por el mismo canal que el resto de mensajes del reporter. Nada sin límite.
   - Hecho cuando: `tests/test_cli_download.py` comprueba que con `--limit-rate 2M` la salida contiene una única línea con el límite legible (por ejemplo `2.0 MiB/s`) antes de la primera línea de progreso, que sin la opción no aparece ninguna línea sobre el límite, y que con una traducción inyectada el texto cambia.
 
-- [ ] **T20 — Descarga completa por CLI con límite**
+- [x] **T20 — Descarga completa por CLI con límite**
   - RF/RNF: RF-1, RF-5, RF-10
   - Depende de: T18
   - Solo tests de extremo a extremo con servidor local y `sleep` del limitador simulado.
