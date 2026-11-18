@@ -2179,3 +2179,39 @@ def test_a_download_resumed_without_a_limit_does_not_wait(limited_download):
     assert setup["destination"].read_bytes() == FILE_DATA
     assert first.total == 400
     assert fake.sleeps == slept
+
+
+# --- one test with the real clock: the average rate is respected (T16) ---
+
+
+def test_a_real_download_does_not_exceed_the_rate(tmp_path, http_server):
+    import time
+
+    size = 1024 * 1024
+    rate = 1024 * 1024  # bytes per second
+    data = bytes((index * 13 + index // 251) % 256 for index in range(size))
+    source = tmp_path / "big.bin"
+    source.write_bytes(data)
+    url = http_server.serve("/big.bin", data)
+    loaded = manifest_builder.build_manifest(source, url, chunk_size=256 * 1024)
+    destination = tmp_path / "out.bin"
+
+    # A short burst window, so that the test lasts about a second.
+    started = time.monotonic()
+    limiter = RateLimiter(rate, burst_seconds=0.05)
+    downloader.download_manifest(
+        loaded,
+        destination,
+        tmp_path / "state",
+        timeout=5,
+        max_retries=0,
+        limiter=limiter,
+    )
+    elapsed = time.monotonic() - started
+
+    assert destination.read_bytes() == data
+    assert limiter.capacity == int(rate * 0.05)
+    # The average rate never exceeds the limit plus one burst...
+    assert elapsed >= (size - limiter.capacity) / rate - 0.001
+    # ...and the limiter does not slow the download down much more than that.
+    assert elapsed < 5

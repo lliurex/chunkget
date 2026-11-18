@@ -118,7 +118,7 @@ Derivadas de `spec.md` y `plan.md`. Las referencias «D2», «P1», «sección 3
   - Solo tests (más ajustes si fallan).
   - Hecho cuando: `tests/test_downloader.py` comprueba que (a) el fichero de estado y el manifest generados con y sin limitador son idénticos byte a byte; (b) una descarga interrumpida a mitad y reanudada solo pide los fragmentos pendientes (contador de peticiones del servidor local); y (c) una reanudación con otro limitador, y otra sin él, aplican solo el suyo (el tiempo simulado dormido de la segunda ejecución es 0 sin limitador).
 
-- [ ] **T16 — Prueba en tiempo real de la velocidad media**
+- [x] **T16 — Prueba en tiempo real de la velocidad media**
   - RF/RNF: RF-4, RNF-5
   - Depende de: T13
   - Una sola prueba con reloj real y `RateLimiter` real construido con ventana de 0,05 s (plan, sección 7), para ~1 MiB a 1 MiB/s.
