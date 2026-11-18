@@ -168,7 +168,7 @@ Derivadas de `spec.md` y `plan.md`. Las referencias «D2», «P1», «sección 3
 
 ## Fase 5 — Cierre
 
-- [ ] **T23 — Revisión final: arquitectura, traducción y cobertura de requisitos**
+- [x] **T23 — Revisión final: arquitectura, traducción y cobertura de requisitos**
   - RF/RNF: RF-1 a RF-11, RNF-1 a RNF-6
   - Depende de: T01–T22
   - Comprobar `test_architecture.py` y `test_cli_translation.py` con los módulos y mensajes nuevos, que `ratelimit.py` solo usa la biblioteca estándar (`time`, `re`), que no se crea ningún fichero nuevo durante una descarga limitada (RNF-4) y que la cobertura de la tabla siguiente es completa. Rellenar la tabla de la sección siguiente.
@@ -178,22 +178,24 @@ Derivadas de `spec.md` y `plan.md`. Las referencias «D2», «P1», «sección 3
 
 ## Cobertura de requisitos
 
-| Requisito | Tareas |
-|---|---|
-| RF-1 | T03, T06, T10, T11, T13, T18, T20 |
-| RF-2 | T01, T02 |
-| RF-3 | T02, T17 |
-| RF-4 | T04, T05, T13, T16 |
-| RF-5 | T09, T11, T12, T13, T14, T18, T20 |
-| RF-6 | T15, T18, T21 |
-| RF-7 | T15 |
-| RF-8 | T03, T05, T08, T18, T19, T21 |
-| RF-9 | T19 |
-| RF-10 | T06, T07, T08, T14, T20 |
-| RF-11 | T07, T22 |
-| RNF-1 | T01, T23 |
-| RNF-2 | T02, T17, T19, T23 |
-| RNF-3 | T03, T23 |
-| RNF-4 | T23 |
-| RNF-5 | T04, T05, T16 |
-| RNF-6 | T08 |
+Cada requisito tiene al menos un test con nombre que pasa (comprobado en T23). Se indican los tests más representativos; la columna «Tareas» dice dónde se implementó cada uno.
+
+| Requisito | Tareas | Tests con nombre |
+|---|---|---|
+| RF-1 | T03, T06, T10, T11, T13, T18, T20 | `test_cli_download.py::test_a_limited_download_by_manifest_url_is_complete`, `test_downloader.py::test_a_real_download_does_not_exceed_the_rate` |
+| RF-2 | T01, T02 | `test_config.py::test_parse_rate_valid`, `test_config.py::test_parse_rate_invalid_is_a_usage_error` |
+| RF-3 | T02, T17 | `test_cli_download.py::test_an_invalid_limit_rate_transfers_nothing`, `test_cli_options.py::test_limit_rate_invalid_values_give_the_format` |
+| RF-4 | T04, T05, T13, T16 | `test_ratelimit.py::test_p1_average_never_exceeds_the_rate_plus_one_burst`, `test_downloader.py::test_a_real_download_does_not_exceed_the_rate` |
+| RF-5 | T09, T11, T12, T13, T14, T18, T20 | `test_downloader.py::test_download_limits_the_manifest_and_the_chunks_with_one_limiter`, `test_downloader.py::test_a_chunk_repeated_after_a_wrong_hash_is_charged_again` |
+| RF-6 | T15, T18, T21 | `test_cli_download.py::test_resuming_without_a_limit_builds_no_limiter_and_never_waits`, `test_cli_download.py::test_resuming_with_another_limit_builds_a_limiter_with_the_new_rate` |
+| RF-7 | T15 | `test_downloader.py::test_the_limit_is_not_stored_in_any_file`, `test_downloader.py::test_the_state_and_the_manifest_are_the_same_with_and_without_a_limit` |
+| RF-8 | T03, T05, T08, T18, T19, T21 | `test_cli_download.py::test_without_a_limit_no_limiter_is_built_and_none_is_passed`, `test_ratelimit.py::test_p3_a_download_that_fits_in_the_capacity_never_sleeps` |
+| RF-9 | T19 | `test_cli_download.py::test_the_limit_is_announced_in_a_readable_form`, `test_cli_download.py::test_without_a_limit_there_is_no_message` |
+| RF-10 | T06, T07, T08, T14, T20 | `test_cli_download.py::test_a_chunk_with_a_wrong_hash_ends_the_same_way_with_a_limit`, `test_http.py::test_limited_stream_still_rejects_more_data_than_requested` |
+| RF-11 | T07, T22 | `test_cli_signals.py::test_a_signal_during_a_limiter_wait_ends_the_download_at_once`, `test_http.py::test_an_interruption_during_the_wait_goes_through_read_untouched` |
+| RNF-1 | T01, T23 | `test_architecture.py::test_the_whole_package_only_imports_the_standard_library` |
+| RNF-2 | T02, T17, T19, T23 | `test_cli_translation.py::test_download_with_a_limit_is_translated`, `test_cli_translation.py::test_help_texts` |
+| RNF-3 | T03, T23 | `test_architecture.py::test_the_rate_limiter_is_a_core_module_without_cli_constructs` |
+| RNF-4 | T23 | `test_cli_download.py::test_a_limited_download_leaves_only_the_destination_and_the_manifest` |
+| RNF-5 | T04, T05, T16 | `test_ratelimit.py::test_consume_only_uses_the_injected_sleep` |
+| RNF-6 | T08 | `test_http.py::test_fetch_bytes_without_limiter_is_unchanged` |

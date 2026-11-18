@@ -381,3 +381,38 @@ def test_the_check_itself_detects_an_untranslated_line():
     assert untranslated(MARK + "ok\n", MARK + "ok\n" + ERROR_PREFIX + MARK + "ok\n") == []
     found = untranslated("plain\n", ERROR_PREFIX + "plain error\n")
     assert len(found) == 2
+
+
+# --- download with a rate limit (spec 002: RNF-2) ---
+
+
+def test_download_with_a_limit_is_translated(ctx):
+    out, err = assert_translated(
+        ctx.go("download", str(ctx.manifest), "--limit-rate", "2M"), 0
+    )
+    assert MARK + "Limiting download speed to 2.0 MiB/s" in err
+    assert MARK + "Downloading" in err
+
+
+def test_download_with_a_limit_from_a_manifest_url_is_translated(ctx):
+    out, err = assert_translated(
+        ctx.go("download", ctx.manifest_url, "--limit-rate", "1M"), 0
+    )
+    assert MARK + "Limiting download speed to 1.0 MiB/s" in err
+    assert MARK + "Manifest saved" in out
+
+
+def test_invalid_limit_rates_are_translated(ctx):
+    for value in ("0", "2MB", "1.5M", "abc"):
+        out, err = assert_translated(
+            ctx.go("download", str(ctx.manifest), "--limit-rate=" + value), 2
+        )
+        assert MARK + "invalid rate" in err
+
+
+def test_a_limited_download_that_fails_is_translated(ctx):
+    ctx.server.corrupt_range("/image.iso", 50, 60)
+    assert_translated(
+        ctx.go("download", str(ctx.manifest), "--limit-rate", "1M", "--max-retries", "1"),
+        7,
+    )

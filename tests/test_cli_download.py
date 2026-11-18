@@ -1135,3 +1135,47 @@ def test_resuming_with_the_same_limit_applies_it_again_from_scratch(
     assert second.rate == first.rate
     assert second.total == 150  # its own count: nothing carried over
     assert [r.range for r in server.requests] == PENDING_RANGES
+
+
+# --- a limited download writes no extra file (spec 002: RNF-4) ---
+
+
+def test_a_limited_download_leaves_only_the_destination_and_the_manifest(
+    env, served, capsys
+):
+    _server, _path, manifest_url = served
+    code, out, err = run(capsys, "download", manifest_url, "--limit-rate", "2M")
+    assert code == 0
+    assert sorted(os.listdir(env)) == ["image.iso", "image.iso.chunkget.manifest"]
+
+
+def test_a_limited_download_of_a_local_manifest_leaves_only_the_destination(
+    env, served, capsys
+):
+    _server, path, _url = served
+    code, out, err = run(capsys, "download", str(path), "--limit-rate", "2M")
+    assert code == 0
+    assert sorted(os.listdir(env)) == ["image.iso"]
+
+
+def test_a_limited_download_keeps_nothing_but_the_state_and_its_lock(
+    env, served, capsys, tmp_path
+):
+    _server, path, _url = served
+    run(capsys, "download", str(path), "--limit-rate", "2M")
+    state_dir = tmp_path / "state" / "chunkget"
+    assert sorted(p.suffix for p in state_dir.iterdir()) == [".json", ".lock"]
+
+
+def test_an_interrupted_limited_download_leaves_no_temporary_file(
+    env, served, capsys, tmp_path
+):
+    server, path, _url = served
+    server.on_request(
+        "/image.iso", lambda n: os.kill(os.getpid(), signal.SIGINT) if n == 3 else None
+    )
+    code, out, err = run(capsys, "download", str(path), "--limit-rate", "2M")
+    assert code == 130
+    assert sorted(os.listdir(env)) == ["image.iso"]
+    state_dir = tmp_path / "state" / "chunkget"
+    assert sorted(p.suffix for p in state_dir.iterdir()) == [".json", ".lock"]
