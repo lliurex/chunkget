@@ -1027,3 +1027,111 @@ def test_a_wrong_hash_that_is_fixed_by_a_retry_succeeds_with_a_limit(
     assert out == "Download completed: image.iso\n"
     [limiter] = simulated_limiters
     assert limiter.total == len(CONTENT) + 50
+
+
+# --- resuming a limited download with another limit, or none (T21) ---
+
+import os
+import signal
+
+
+@pytest.fixture
+def interrupted(env, served, capsys, simulated_limiters, received):
+    """A download with ``--limit-rate 1M`` interrupted by SIGINT in chunk 3.
+
+    Returns ``(server, manifest path, first limiter)``; the server is ready
+    for the next run and its request log is empty.
+    """
+    server, path, _url = served
+    server.on_request(
+        "/image.iso", lambda n: os.kill(os.getpid(), signal.SIGINT) if n == 3 else None
+    )
+    code, out, err = run(capsys, "download", str(path), "--limit-rate", "1M")
+    assert code == 130
+    assert len(simulated_limiters) == 1
+    server.hooks.clear()
+    server.requests.clear()
+    received.clear()
+    return server, path, simulated_limiters[0]
+
+
+PENDING_RANGES = ["bytes=100-149", "bytes=150-199", "bytes=200-249"]
+
+
+def test_the_interrupted_limited_download_keeps_what_was_validated(
+    env, interrupted, simulated_limiters
+):
+    from chunkget import config
+    from chunkget import manifest as manifest_module
+
+    _server, path, first = interrupted
+    assert first.rate == 1024 * 1024
+    assert first.total == 100  # two chunks; the interrupted one read nothing
+    loaded = manifest_module.load_manifest_file(path)
+    saved = state_module.load_state(
+        config.default_state_dir(), loaded, env / "image.iso"
+    )
+    assert saved.chunk_states == "CCPPP"
+
+
+def test_resuming_without_a_limit_builds_no_limiter_and_never_waits(
+    env, interrupted, capsys, simulated_limiters, received
+):
+    server, path, first = interrupted
+    code, out, err = run(capsys, "download", str(path))
+    assert code == 0
+    assert (env / "image.iso").read_bytes() == CONTENT
+    assert len(simulated_limiters) == 1  # no new limiter
+    assert received["obtain_manifest"] == [None]
+    assert received["download_manifest"] == [None]
+    assert "Limiting" not in err
+    # The limiter of the first run is not used any more.
+    assert first.total == 100
+    assert first.sleeps == []
+    assert [r.range for r in server.requests] == PENDING_RANGES
+
+
+def test_resuming_with_another_limit_builds_a_limiter_with_the_new_rate(
+    env, interrupted, capsys, simulated_limiters, received
+):
+    server, path, first = interrupted
+    code, out, err = run(capsys, "download", str(path), "--limit-rate", "3M")
+    assert code == 0
+    assert (env / "image.iso").read_bytes() == CONTENT
+    assert len(simulated_limiters) == 2
+    second = simulated_limiters[1]
+    assert second.rate == 3 * 1024 * 1024
+    assert received["obtain_manifest"] == [second]
+    assert received["download_manifest"] == [second]
+    assert second.total == 150  # only what was pending
+    assert "Limiting download speed to 3.0 MiB/s" in err
+    assert "1.0 MiB/s" not in err
+    assert first.total == 100
+    assert [r.range for r in server.requests] == PENDING_RANGES
+
+
+def test_the_new_limit_is_the_one_that_makes_the_resumed_download_wait(
+    env, interrupted, capsys, simulated_limiters
+):
+    server, path, first = interrupted
+    code, out, err = run(capsys, "download", str(path), "--limit-rate", "100")
+    assert code == 0
+    second = simulated_limiters[1]
+    assert second.capacity == 100
+    # 150 pending bytes at 100 B/s, minus the initial burst of 100 bytes.
+    assert sum(second.sleeps) == pytest.approx(0.5)
+    assert first.sleeps == []
+    assert [r.range for r in server.requests] == PENDING_RANGES
+
+
+def test_resuming_with_the_same_limit_applies_it_again_from_scratch(
+    env, interrupted, capsys, simulated_limiters
+):
+    server, path, first = interrupted
+    code, out, err = run(capsys, "download", str(path), "--limit-rate", "1M")
+    assert code == 0
+    second = simulated_limiters[1]
+    assert second is not first
+    assert second.rate == first.rate
+    assert second.total == 150  # its own count: nothing carried over
+    assert [r.range for r in server.requests] == PENDING_RANGES

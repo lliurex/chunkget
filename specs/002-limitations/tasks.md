@@ -152,7 +152,7 @@ Derivadas de `spec.md` y `plan.md`. Las referencias «D2», «P1», «sección 3
   - Solo tests de extremo a extremo con servidor local y `sleep` del limitador simulado.
   - Hecho cuando: `tests/test_cli_download.py` comprueba que `download --limit-rate 1M` con un manifest por URL local termina con código 0, que el fichero es idéntico al original, que se guardó el manifest local, y que el limitador llamó a `sleep` con una suma coherente con `(bytes − capacity) / rate`; y que una descarga con un hash de fragmento erróneo devuelve los mismos códigos de salida que sin límite.
 
-- [ ] **T21 — Reanudación por CLI con otro límite o sin él**
+- [x] **T21 — Reanudación por CLI con otro límite o sin él**
   - RF/RNF: RF-6, RF-8
   - Depende de: T20
   - Solo tests (más ajustes si fallan).
