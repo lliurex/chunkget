@@ -2,6 +2,7 @@ import pytest
 
 from chunkget import http
 from chunkget.errors import ExitCode, SourceError
+from chunkget.ratelimit import RateLimiter
 
 
 @pytest.mark.parametrize(
@@ -293,6 +294,194 @@ def test_fetch_bytes_rejects_other_schemes():
         http.fetch_bytes("file:///etc/passwd", LIMIT, 5)
 
 
+# --- fetch_bytes reads in blocks (T08) ---
+
+
+class BodyResponse:
+    """A response served in whatever block sizes it is asked for."""
+
+    def __init__(self, data, content_length=None):
+        self._data = data
+        self._position = 0
+        self.requested = []
+        self.headers = {}
+        if content_length is not None:
+            self.headers["Content-Length"] = str(content_length)
+
+    def read(self, size=-1):
+        self.requested.append(size)
+        if size is None or size < 0:
+            size = len(self._data)
+        block = self._data[self._position : self._position + size]
+        self._position += len(block)
+        return block
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc_info):
+        return False
+
+
+@pytest.fixture
+def served_body(monkeypatch):
+    """Make ``open_url`` return the given ``BodyResponse``."""
+
+    def serve(response):
+        monkeypatch.setattr(http, "open_url", lambda url, timeout, headers=None: response)
+        return response
+
+    return serve
+
+
+def test_fetch_bytes_reads_in_blocks_of_the_buffer_size(monkeypatch, served_body):
+    monkeypatch.setattr(config, "BUFFER_SIZE", 10)
+    data = big_data(95)
+    response = served_body(BodyResponse(data))
+    assert http.fetch_bytes("http://x/m", LIMIT, 5) == data
+    assert response.requested
+    assert all(0 < size <= 10 for size in response.requested)
+
+
+def test_fetch_bytes_returns_a_resource_larger_than_the_buffer(monkeypatch, http_server):
+    monkeypatch.setattr(config, "BUFFER_SIZE", 10)
+    data = big_data(95)
+    url = http_server.serve("/m.json", data)
+    assert http.fetch_bytes(url, LIMIT, 5) == data
+
+
+def test_fetch_bytes_over_the_limit_without_length_stops_after_the_limit(
+    monkeypatch, served_body
+):
+    monkeypatch.setattr(config, "BUFFER_SIZE", 10)
+    response = served_body(BodyResponse(big_data(1000)))
+    with pytest.raises(ManifestInvalidError) as excinfo:
+        http.fetch_bytes("http://x/m", 25, 5)
+    assert excinfo.value.exit_code == ExitCode.MANIFEST_INVALID
+    assert "25" in str(excinfo.value)
+    assert sum(response.requested) == 26  # the limit plus the byte that proves it
+
+
+def test_fetch_bytes_over_the_limit_is_detected_for_a_larger_resource(
+    monkeypatch, http_server
+):
+    monkeypatch.setattr(config, "BUFFER_SIZE", 10)
+    url = http_server.serve("/m.json", big_data(101))
+    with pytest.raises(ManifestInvalidError):
+        http.fetch_bytes(url, 100, 5)
+
+
+def test_fetch_bytes_truncated_body_is_a_source_error_when_read_in_blocks(
+    monkeypatch, http_server
+):
+    monkeypatch.setattr(config, "BUFFER_SIZE", 10)
+    url = http_server.serve("/m.json", b"x" * 1000)
+    http_server.cut_connection_after("/m.json", 35)
+    with pytest.raises(SourceError):
+        http.fetch_bytes(url, LIMIT, 5)
+
+
+def test_fetch_bytes_short_body_with_length_is_a_source_error(monkeypatch, served_body):
+    monkeypatch.setattr(config, "BUFFER_SIZE", 10)
+    served_body(BodyResponse(big_data(40), content_length=100))
+    with pytest.raises(SourceError):
+        http.fetch_bytes("http://x/m", LIMIT, 5)
+
+
+# --- fetch_bytes with a rate limiter (T09) ---
+
+
+class SimulatedTime:
+    """A clock whose ``sleep`` advances it, so nothing really waits."""
+
+    def __init__(self):
+        self.now = 0.0
+        self.sleeps = []
+
+    def clock(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+class CountingLimiter(RateLimiter):
+    """A real limiter that also remembers how many bytes it was charged."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.total = 0
+
+    def consume(self, n):
+        self.total += n
+        super().consume(n)
+
+
+def test_limited_fetch_bytes_returns_the_same_content(http_server):
+    data = big_data(1000)
+    url = http_server.serve("/m.json", data)
+    fake = SimulatedTime()
+    limiter = CountingLimiter(100, clock=fake.clock, sleep=fake.sleep)
+    assert http.fetch_bytes(url, LIMIT, 5, limiter=limiter) == data
+    assert limiter.total == len(data)
+
+
+def test_limited_fetch_bytes_waits_what_the_rate_requires(http_server):
+    data = big_data(1000)
+    url = http_server.serve("/m.json", data)
+    fake = SimulatedTime()
+    limiter = RateLimiter(100, clock=fake.clock, sleep=fake.sleep)
+    http.fetch_bytes(url, LIMIT, 5, limiter=limiter)
+    # 1000 bytes at 100 B/s, minus the initial burst of 100 bytes.
+    assert sum(fake.sleeps) >= (len(data) - limiter.capacity) / 100
+    assert sum(fake.sleeps) == pytest.approx(9.0)
+
+
+def test_limited_fetch_bytes_never_reads_more_than_the_capacity(
+    monkeypatch, served_body
+):
+    data = big_data(95)
+    response = served_body(BodyResponse(data))
+    limiter = SpyLimiter(10)
+    assert http.fetch_bytes("http://x/m", LIMIT, 5, limiter=limiter) == data
+    assert max(response.requested) <= 10
+    assert sum(limiter.consumed) == len(data)
+
+
+def test_limited_fetch_bytes_over_the_limit_charges_at_most_the_limit_plus_one(
+    served_body,
+):
+    served_body(BodyResponse(big_data(1000)))
+    limiter = SpyLimiter(10)
+    with pytest.raises(ManifestInvalidError):
+        http.fetch_bytes("http://x/m", 25, 5, limiter=limiter)
+    assert sum(limiter.consumed) == 26
+
+
+def test_limited_fetch_bytes_does_not_charge_a_resource_rejected_by_its_length(
+    http_server,
+):
+    url = http_server.serve("/big", b"x" * 10_000)
+    limiter = SpyLimiter(10)
+    with pytest.raises(ManifestInvalidError):
+        http.fetch_bytes(url, 100, 5, limiter=limiter)
+    assert limiter.consumed == []
+
+
+def test_an_interruption_while_fetching_is_not_a_source_error(http_server):
+    url = http_server.serve("/m.json", big_data(1000))
+    limiter = RateLimiter(10, clock=lambda: 0.0, sleep=interrupting_sleep)
+    with pytest.raises(InterruptedByUser):
+        http.fetch_bytes(url, LIMIT, 5, limiter=limiter)
+
+
+def test_fetch_bytes_without_limiter_is_unchanged(http_server):
+    data = big_data(1000)
+    url = http_server.serve("/m.json", data)
+    assert http.fetch_bytes(url, LIMIT, 5) == data
+
+
 # --- open_range: successful request (T28) ---
 
 import chunkget
@@ -343,6 +532,51 @@ def test_open_range_first_byte_only(http_server):
 def test_open_range_rejects_invalid_urls():
     with pytest.raises(SourceError):
         http.open_range("file:///etc/passwd", 0, 10, 5, total=1024)
+
+
+# --- open_range with a rate limiter (T10) ---
+
+
+def test_limited_open_range_delivers_the_requested_bytes(http_server):
+    url = http_server.serve("/file.bin", RANGE_DATA)
+    fake = SimulatedTime()
+    limiter = CountingLimiter(100, clock=fake.clock, sleep=fake.sleep)
+    with http.open_range(url, 100, 400, 5, total=1024, limiter=limiter) as stream:
+        assert read_in_blocks(stream, 4096) == RANGE_DATA[100:400]
+    assert limiter.total == 300
+
+
+def test_limited_open_range_waits_what_the_rate_requires(http_server):
+    url = http_server.serve("/file.bin", RANGE_DATA)
+    fake = SimulatedTime()
+    limiter = CountingLimiter(100, clock=fake.clock, sleep=fake.sleep)
+    with http.open_range(url, 0, 1024, 5, total=1024, limiter=limiter) as stream:
+        stream.read()
+    # 1024 bytes at 100 B/s, minus the initial burst of 100 bytes.
+    assert sum(fake.sleeps) == pytest.approx((1024 - 100) / 100)
+
+
+def test_limited_open_range_does_not_read_more_than_the_capacity(http_server):
+    url = http_server.serve("/file.bin", RANGE_DATA)
+    limiter = SpyLimiter(50)
+    with http.open_range(url, 0, 1024, 5, total=1024, limiter=limiter) as stream:
+        assert len(stream.read(4096)) == 50
+    assert limiter.consumed == [50]
+
+
+def test_open_range_without_limiter_is_unchanged(http_server):
+    url = http_server.serve("/file.bin", RANGE_DATA)
+    with http.open_range(url, 100, 200, 5, total=1024) as stream:
+        assert stream.read(4096) == RANGE_DATA[100:200]
+
+
+def test_limited_open_range_does_not_charge_a_rejected_response(http_server):
+    url = http_server.serve("/file.bin", RANGE_DATA)
+    http_server.respond_with_statuses("/file.bin", [404])
+    limiter = SpyLimiter(50)
+    with pytest.raises(NetworkError):
+        http.open_range(url, 0, 100, 5, total=1024, limiter=limiter)
+    assert limiter.consumed == []
 
 
 # --- open_range: validation and errors (T29) ---
@@ -728,3 +962,201 @@ def test_errors_of_the_first_request_are_not_retried(http_server, tmp_path):
         )
     assert waits == []
     assert len(http_server.requests) == 1
+
+
+# --- RangeStream with a rate limiter (T06) ---
+
+from chunkget.errors import ServerIncompatibleError as _Incompatible
+
+
+class FakeResponse:
+    """Serves ``data`` and remembers the size of every read it receives."""
+
+    def __init__(self, data):
+        self._data = data
+        self._position = 0
+        self.requested = []
+
+    def read(self, size=-1):
+        self.requested.append(size)
+        if size is None or size < 0:
+            size = len(self._data)
+        block = self._data[self._position : self._position + size]
+        self._position += len(block)
+        return block
+
+    def close(self):
+        pass
+
+
+class SpyLimiter:
+    """A limiter with a fixed capacity that records what is consumed."""
+
+    def __init__(self, capacity):
+        self.capacity = capacity
+        self.consumed = []
+
+    def max_read(self, size):
+        return min(size, self.capacity)
+
+    def consume(self, n):
+        self.consumed.append(n)
+
+
+def read_in_blocks(stream, size):
+    blocks = []
+    while True:
+        block = stream.read(size)
+        if not block:
+            return b"".join(blocks)
+        blocks.append(block)
+
+
+def test_limited_stream_returns_the_same_data():
+    response = FakeResponse(RANGE_DATA)
+    stream = http.RangeStream(response, len(RANGE_DATA), limiter=SpyLimiter(100))
+    assert read_in_blocks(stream, 4096) == RANGE_DATA
+
+
+def test_limited_stream_never_asks_the_response_for_more_than_the_capacity():
+    response = FakeResponse(RANGE_DATA)
+    stream = http.RangeStream(response, len(RANGE_DATA), limiter=SpyLimiter(100))
+    read_in_blocks(stream, 4096)
+    assert response.requested
+    assert max(response.requested) <= 100
+
+
+def test_limited_stream_consumes_exactly_what_it_reads():
+    limiter = SpyLimiter(100)
+    stream = http.RangeStream(
+        FakeResponse(RANGE_DATA), len(RANGE_DATA), limiter=limiter
+    )
+    read_in_blocks(stream, 4096)
+    assert sum(limiter.consumed) == len(RANGE_DATA)
+    assert all(0 < n <= 100 for n in limiter.consumed)
+
+
+def test_limited_stream_reads_everything_when_no_size_is_given():
+    response = FakeResponse(RANGE_DATA)
+    limiter = SpyLimiter(100)
+    stream = http.RangeStream(response, len(RANGE_DATA), limiter=limiter)
+    assert stream.read() == RANGE_DATA
+    assert max(response.requested) <= 100
+    assert sum(limiter.consumed) == len(RANGE_DATA)
+
+
+def test_limited_stream_does_not_enlarge_a_smaller_read():
+    response = FakeResponse(RANGE_DATA)
+    stream = http.RangeStream(response, len(RANGE_DATA), limiter=SpyLimiter(100))
+    assert stream.read(30) == RANGE_DATA[:30]
+    assert response.requested == [30]
+
+
+def test_limited_stream_with_a_real_limiter_and_a_fake_clock():
+    now = [0.0]
+    sleeps = []
+
+    def sleep(seconds):
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    limiter = RateLimiter(256, clock=lambda: now[0], sleep=sleep)
+    stream = http.RangeStream(
+        FakeResponse(RANGE_DATA), len(RANGE_DATA), limiter=limiter
+    )
+    assert read_in_blocks(stream, 4096) == RANGE_DATA
+    # 1024 bytes at 256 B/s, minus the initial burst of 256 bytes.
+    assert now[0] == pytest.approx(3.0)
+
+
+def test_limited_stream_still_rejects_more_data_than_requested():
+    stream = http.RangeStream(
+        FakeResponse(RANGE_DATA), 500, limiter=SpyLimiter(100)
+    )
+    with pytest.raises(_Incompatible):
+        read_in_blocks(stream, 4096)
+
+
+def test_limited_stream_still_detects_an_incomplete_body():
+    stream = http.RangeStream(
+        FakeResponse(RANGE_DATA[:250]), 500, limiter=SpyLimiter(100)
+    )
+    with pytest.raises(RetryableError):
+        read_in_blocks(stream, 4096)
+
+
+def test_stream_without_limiter_reads_as_before():
+    response = FakeResponse(RANGE_DATA)
+    stream = http.RangeStream(response, len(RANGE_DATA))
+    assert stream.read(4096) == RANGE_DATA[:1024]
+    assert response.requested == [4096]
+
+
+# --- RangeStream: interruption and errors around the limiter wait (T07) ---
+
+from chunkget.errors import InterruptedByUser
+
+
+class CutResponse(FakeResponse):
+    """Serves ``good`` bytes and then fails like a cut connection."""
+
+    def __init__(self, data, good):
+        super().__init__(data)
+        self._good = good
+
+    def read(self, size=-1):
+        if self._position >= self._good:
+            raise ConnectionResetError("connection reset by peer")
+        return super().read(min(size, self._good - self._position))
+
+
+def interrupting_sleep(seconds):
+    raise InterruptedByUser("interrupted by the user")
+
+
+def test_an_interruption_during_the_wait_goes_through_read_untouched():
+    limiter = RateLimiter(10, clock=lambda: 0.0, sleep=interrupting_sleep)
+    stream = http.RangeStream(FakeResponse(RANGE_DATA), len(RANGE_DATA), limiter=limiter)
+    assert stream.read(10) == RANGE_DATA[:10]  # inside the initial burst
+    with pytest.raises(InterruptedByUser) as excinfo:
+        stream.read(10)  # the limiter has to wait: here the user interrupts
+    assert type(excinfo.value) is InterruptedByUser
+    assert not isinstance(excinfo.value, RetryableError)
+
+
+def test_an_interruption_during_the_wait_goes_through_read_without_size():
+    limiter = RateLimiter(10, clock=lambda: 0.0, sleep=interrupting_sleep)
+    stream = http.RangeStream(FakeResponse(RANGE_DATA), len(RANGE_DATA), limiter=limiter)
+    with pytest.raises(InterruptedByUser):
+        stream.read()
+
+
+def test_a_cut_after_the_wait_is_retryable_like_without_limiter():
+    now = [0.0]
+
+    def sleep(seconds):
+        now[0] += seconds
+
+    limiter = RateLimiter(10, clock=lambda: now[0], sleep=sleep)
+    limited = http.RangeStream(CutResponse(RANGE_DATA, 20), 100, limiter=limiter)
+    assert limited.read(10) == RANGE_DATA[:10]
+    assert limited.read(10) == RANGE_DATA[10:20]  # this read waits
+    assert now[0] > 0
+    with pytest.raises(RetryableError) as limited_error:
+        limited.read(10)
+
+    plain = http.RangeStream(CutResponse(RANGE_DATA, 20), 100)
+    assert plain.read(10) == RANGE_DATA[:10]
+    assert plain.read(10) == RANGE_DATA[10:20]
+    with pytest.raises(RetryableError) as plain_error:
+        plain.read(10)
+
+    assert str(limited_error.value) == str(plain_error.value)
+
+
+def test_a_cut_before_the_wait_does_not_consume_from_the_limiter():
+    limiter = SpyLimiter(100)
+    stream = http.RangeStream(CutResponse(RANGE_DATA, 0), 100, limiter=limiter)
+    with pytest.raises(RetryableError):
+        stream.read(10)
+    assert limiter.consumed == []

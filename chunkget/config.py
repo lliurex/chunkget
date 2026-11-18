@@ -21,9 +21,12 @@ MAX_CHUNK_SIZE = 1024 * MIB
 RETRY_DELAY_BASE = 2  # seconds
 RETRY_DELAY_MAX = 60  # seconds
 MAX_CONSECUTIVE_NETWORK_FAILURES = 3
+RATE_BURST_SECONDS = 1  # burst window of the download rate limiter
 
 _SIZE_SUFFIXES = {"K": KIB, "M": MIB, "G": 1024 * MIB}
 _SIZE_RE = re.compile(r"([0-9]+)([KMG])?", re.ASCII)
+_RATE_SUFFIXES = {"K": KIB, "M": MIB}
+_RATE_RE = re.compile(r"([0-9]+)([KkMm])?", re.ASCII)
 
 
 def parse_size(text):
@@ -40,6 +43,20 @@ def parse_size(text):
         )
     number, suffix = match.groups()
     return int(number) * _SIZE_SUFFIXES.get(suffix, 1)
+
+
+def parse_rate(text):
+    """Convert "500000", "512K" or "2M" (powers of 1024) to bytes per second."""
+    match = _RATE_RE.fullmatch(text)
+    number, suffix = match.groups() if match is not None else (None, None)
+    if number is None or int(number) < 1:
+        raise UsageError(
+            _(
+                "invalid rate {value!r}: expected a positive integer with an "
+                "optional suffix K or M (powers of 1024), e.g. 512K, 2M"
+            ).format(value=text)
+        )
+    return int(number) * _RATE_SUFFIXES.get(suffix and suffix.upper(), 1)
 
 
 def _validate_range(name, value, low, high):

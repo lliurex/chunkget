@@ -140,3 +140,79 @@ def test_help_shows_the_defaults(capsys):
     assert code == 0
     for text in ("--chunk-size", "--algorithm", "--max-retries", "--timeout", "100M", "sha256"):
         assert text in out
+
+
+# --- --limit-rate (T17) ---
+
+
+def test_limit_rate_is_not_set_by_default(seen, capsys):
+    assert run(capsys, *DOWNLOAD)[0] == 0
+    assert seen[0].limit_rate is None
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("1", 1),
+        ("500000", 500000),
+        ("512K", 512 * 1024),
+        ("2M", 2 * 1024**2),
+        ("2m", 2 * 1024**2),
+        ("999999999M", 999999999 * 1024**2),
+    ],
+)
+def test_limit_rate_values(seen, capsys, text, expected):
+    assert run(capsys, *DOWNLOAD, "--limit-rate", text)[0] == 0
+    assert seen[0].limit_rate == expected
+    assert run(capsys, *DOWNLOAD, "--limit-rate=" + text)[0] == 0
+    assert seen[1].limit_rate == expected
+
+
+@pytest.mark.parametrize(
+    "text", ["0", "-1", "1.5M", "2MB", "2MiB", " 2M", "2 M", "2G", "M", "abc", ""]
+)
+def test_limit_rate_invalid_values_give_the_format(seen, capsys, text):
+    code, out, err = run(capsys, *DOWNLOAD, "--limit-rate=" + text)
+    assert code == ExitCode.USAGE == 2
+    assert out == ""
+    assert err.startswith("chunkget: error: ")
+    assert repr(text) in err
+    assert "K or M" in err
+    assert "512K" in err
+    assert seen == []
+
+
+def test_limit_rate_belongs_only_to_download(seen, capsys):
+    code, out, err = run(capsys, *MAKE, "--limit-rate", "1M")
+    assert code == 2
+    assert "--limit-rate" in err
+    assert seen == []
+
+
+def test_limit_rate_is_described_in_the_help_of_download_only(capsys):
+    code, out, err = run(capsys, "download", "--help")
+    assert code == 0
+    assert "--limit-rate" in out
+    assert "K" in out and "M" in out
+    code, out, err = run(capsys, "make-manifest", "--help")
+    assert code == 0
+    assert "--limit-rate" not in out
+
+
+def test_limit_rate_help_is_translatable(capsys):
+    import gettext
+
+    from chunkget import i18n
+
+    class Marked(gettext.NullTranslations):
+        def gettext(self, message):
+            return "[tr] " + message
+
+    previous = i18n.get_translation()
+    i18n.set_translation(Marked())
+    try:
+        code, out, err = run(capsys, "download", "--help")
+    finally:
+        i18n.set_translation(previous)
+    assert code == 0
+    assert "[tr] " in out[out.index("--limit-rate") :]

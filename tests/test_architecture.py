@@ -144,3 +144,46 @@ def test_unmarked_error_message_detector():
     assert not find_unmarked_error_messages(
         'SourceError(_("x {a}").format(a=1))'
     )
+
+
+# --- the rate limiter (spec 002: RNF-1, RNF-3) ---
+
+
+def imported_modules(source):
+    """Top-level names of every module a source file imports."""
+    names = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            names.update(alias.name.split(".")[0] for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.level == 0:
+            names.add((node.module or "").split(".")[0])
+    return names
+
+
+def test_the_rate_limiter_is_a_core_module_without_cli_constructs():
+    path = PACKAGE_DIR / "ratelimit.py"
+    assert path in core_files()
+    assert find_violations(path.read_text(encoding="utf-8")) == []
+
+
+def test_the_rate_limiter_only_uses_time_re_and_the_project():
+    source = (PACKAGE_DIR / "ratelimit.py").read_text(encoding="utf-8")
+    assert imported_modules(source) <= {"time", "re", "chunkget"}
+
+
+def test_the_whole_package_only_imports_the_standard_library():
+    import sys
+
+    allowed = set(sys.stdlib_module_names) | {"chunkget"}
+    found = {
+        path.name: sorted(
+            imported_modules(path.read_text(encoding="utf-8")) - allowed
+        )
+        for path in sorted(PACKAGE_DIR.glob("*.py"))
+    }
+    assert {name: modules for name, modules in found.items() if modules} == {}
+
+
+def test_imported_modules_detects_what_a_file_imports():
+    source = "import os.path\nfrom time import sleep\nfrom . import x\nimport re\n"
+    assert imported_modules(source) == {"os", "time", "re"}

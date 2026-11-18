@@ -1604,3 +1604,614 @@ def test_download_manifest_does_not_read_the_manifest_again(full_setup):
     downloader.download_manifest(loaded, destination, state_dir, timeout=5, max_retries=0)
     assert "/m.manifest" not in [r.path for r in server.requests]
     assert destination.read_bytes() == CONTENT
+
+
+# --- the rate limiter goes through chunks and passes (T11) ---
+
+from chunkget.ratelimit import RateLimiter
+
+
+class SpyLimiter:
+    """A limiter with a fixed capacity that records what is consumed."""
+
+    def __init__(self, capacity=30):
+        self.capacity = capacity
+        self.consumed = []
+
+    def max_read(self, size):
+        return min(size, self.capacity)
+
+    def consume(self, n):
+        self.consumed.append(n)
+
+
+def test_download_chunk_reads_through_the_limiter(chunk_setup):
+    manifest, destination, _server = chunk_setup
+    limiter = SpyLimiter(30)
+    result = downloader.download_chunk(
+        manifest, manifest.chunks[1], destination, 5, limiter=limiter
+    )
+    assert result is ChunkResult.CORRECT
+    assert destination.read_bytes()[100:200] == CONTENT[100:200]
+    assert sum(limiter.consumed) == 100
+    assert max(limiter.consumed) <= 30
+
+
+def test_download_chunk_without_limiter_is_unchanged(chunk_setup):
+    assert fetch_chunk(chunk_setup, 0) is ChunkResult.CORRECT
+
+
+def test_run_pass_charges_every_chunk_to_the_limiter(pass_setup):
+    manifest, destination, current, state_dir, _server = pass_setup
+    limiter = SpyLimiter()
+    downloader.run_pass(
+        manifest, destination, current, state_dir, 5, limiter=limiter
+    )
+    assert disk_states(pass_setup) == "CCCCC"
+    assert sum(limiter.consumed) == len(CONTENT)
+
+
+def test_run_passes_downloads_the_file_through_the_limiter(pass_setup):
+    manifest, destination, current, state_dir, _server = pass_setup
+    limiter = SpyLimiter()
+    downloader.run_passes(
+        manifest,
+        destination,
+        current,
+        state_dir,
+        5,
+        5,
+        sleep=lambda seconds: None,
+        limiter=limiter,
+    )
+    assert destination.read_bytes() == CONTENT
+    assert sum(limiter.consumed) == len(CONTENT)
+
+
+def test_retry_passes_use_the_same_limiter(pass_setup):
+    manifest, destination, current, state_dir, server = pass_setup
+    server.cut_connection_after("/image.iso", 10, times=1)
+    limiter = SpyLimiter()
+    downloader.run_passes(
+        manifest,
+        destination,
+        current,
+        state_dir,
+        5,
+        5,
+        sleep=lambda seconds: None,
+        limiter=limiter,
+    )
+    assert destination.read_bytes() == CONTENT
+    # The whole file went through the limiter, retry pass included.
+    assert sum(limiter.consumed) >= len(CONTENT)
+
+
+def test_run_passes_with_a_real_limiter_waits_what_the_rate_requires(pass_setup):
+    manifest, destination, current, state_dir, _server = pass_setup
+    now = [0.0]
+    sleeps = []
+
+    def sleep(seconds):
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    limiter = RateLimiter(25, clock=lambda: now[0], sleep=sleep)
+    downloader.run_passes(
+        manifest,
+        destination,
+        current,
+        state_dir,
+        5,
+        5,
+        sleep=lambda seconds: None,
+        limiter=limiter,
+    )
+    assert destination.read_bytes() == CONTENT
+    # 250 bytes at 25 B/s, minus the initial burst of 25 bytes.
+    assert sum(sleeps) == pytest.approx((len(CONTENT) - 25) / 25)
+
+
+def test_run_passes_without_limiter_is_unchanged(pass_setup):
+    assert run_passes(pass_setup) == []
+    assert pass_setup[1].read_bytes() == CONTENT
+
+
+# --- the rate limiter goes through the reading of the manifest (T12) ---
+
+
+def test_obtain_manifest_charges_the_url_manifest_to_the_limiter(
+    manifest_file, http_server, workdir
+):
+    manifest, path = manifest_file
+    url = http_server.serve("/m.manifest", path.read_bytes())
+    limiter = SpyLimiter(50)
+    result = downloader.obtain_manifest(url, 5, limiter=limiter)
+    assert result == manifest
+    assert sum(limiter.consumed) == len(path.read_bytes())
+    assert max(limiter.consumed) <= 50
+    assert (workdir / DEFAULT_NAME).read_bytes() == path.read_bytes()
+
+
+def test_obtain_manifest_does_not_charge_a_local_manifest(manifest_file, workdir):
+    manifest, path = manifest_file
+    limiter = SpyLimiter(50)
+    result = downloader.obtain_manifest(str(path), 5, limiter=limiter)
+    assert result == manifest
+    assert limiter.consumed == []
+
+
+def test_read_manifest_charges_the_url_manifest_to_the_limiter(
+    manifest_file, http_server
+):
+    manifest, path = manifest_file
+    url = http_server.serve("/m.manifest", path.read_bytes())
+    limiter = SpyLimiter(50)
+    result, data = downloader.read_manifest(url, 5, limiter=limiter)
+    assert result == manifest
+    assert data == path.read_bytes()
+    assert sum(limiter.consumed) == len(data)
+
+
+def test_resolve_manifest_charges_the_url_manifest_to_the_limiter(
+    manifest_file, http_server
+):
+    manifest, path = manifest_file
+    url = http_server.serve("/m.manifest", path.read_bytes())
+    limiter = SpyLimiter(50)
+    assert downloader.resolve_manifest(url, 5, limiter=limiter) == manifest
+    assert sum(limiter.consumed) == len(path.read_bytes())
+
+
+def test_obtain_manifest_with_a_real_limiter_waits_what_the_rate_requires(
+    manifest_file, http_server, workdir
+):
+    _manifest, path = manifest_file
+    url = http_server.serve("/m.manifest", path.read_bytes())
+    now = [0.0]
+    sleeps = []
+
+    def sleep(seconds):
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    limiter = RateLimiter(200, clock=lambda: now[0], sleep=sleep)
+    downloader.obtain_manifest(url, 5, limiter=limiter)
+    size = len(path.read_bytes())
+    assert size > limiter.capacity  # the manifest does not fit in the burst
+    assert sum(sleeps) == pytest.approx((size - limiter.capacity) / 200)
+
+
+def test_a_bad_manifest_from_a_url_is_still_rejected_with_a_limiter(
+    http_server, workdir
+):
+    url = http_server.serve("/m.manifest", b"not a manifest")
+    with pytest.raises(ManifestInvalidError):
+        downloader.obtain_manifest(url, 5, limiter=SpyLimiter(5))
+    assert os.listdir(workdir) == []
+
+
+def test_obtain_manifest_without_limiter_is_unchanged(
+    manifest_file, http_server, workdir
+):
+    manifest, path = manifest_file
+    url = http_server.serve("/m.manifest", path.read_bytes())
+    assert downloader.obtain_manifest(url, 5) == manifest
+
+
+# --- the rate limiter goes through download and download_manifest (T13) ---
+
+FILE_DATA = bytes((index * 7) % 251 for index in range(1000))
+
+
+class CountingLimiter(RateLimiter):
+    """A real limiter that also remembers how many bytes it was charged."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.total = 0
+
+    def consume(self, n):
+        self.total += n
+        super().consume(n)
+
+
+class SimulatedTime:
+    """A clock whose ``sleep`` advances it, so nothing really waits."""
+
+    def __init__(self):
+        self.now = 0.0
+        self.sleeps = []
+
+    def clock(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+@pytest.fixture
+def limited_download(tmp_path, http_server):
+    """A 1000-byte file in 10 chunks, with its manifest served at a URL."""
+    source_dir = tmp_path / "src"
+    source_dir.mkdir()
+    source = source_dir / "image.iso"
+    source.write_bytes(FILE_DATA)
+    file_url = http_server.serve("/image.iso", FILE_DATA)
+    loaded = manifest_builder.build_manifest(source, file_url, chunk_size=100)
+    manifest_bytes = loaded.to_json().encode("utf-8")
+    manifest_url = http_server.serve("/m.manifest", manifest_bytes)
+    local_manifest = tmp_path / "local.manifest"
+    local_manifest.write_bytes(manifest_bytes)
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    return {
+        "loaded": loaded,
+        "manifest_bytes": manifest_bytes,
+        "manifest_url": manifest_url,
+        "local_manifest": local_manifest,
+        "destination": out_dir / "image.iso",
+        "state_dir": tmp_path / "state",
+        "saved_manifest": tmp_path / "saved.manifest",
+    }
+
+
+def run_download(setup, source, **kwargs):
+    return downloader.download(
+        source,
+        setup["destination"],
+        setup["state_dir"],
+        timeout=5,
+        manifest_file=setup["saved_manifest"],
+        sleep=lambda seconds: None,
+        **kwargs,
+    )
+
+
+def test_download_limits_the_manifest_and_the_chunks_with_one_limiter(
+    limited_download,
+):
+    setup = limited_download
+    fake = SimulatedTime()
+    limiter = CountingLimiter(500, clock=fake.clock, sleep=fake.sleep)
+    run_download(setup, setup["manifest_url"], limiter=limiter)
+    total = len(setup["manifest_bytes"]) + len(FILE_DATA)
+    assert setup["destination"].read_bytes() == FILE_DATA
+    assert limiter.total == total
+    assert setup["saved_manifest"].read_bytes() == setup["manifest_bytes"]
+    assert sum(fake.sleeps) >= (total - limiter.capacity) / 500
+    assert sum(fake.sleeps) == pytest.approx((total - limiter.capacity) / 500)
+
+
+def test_download_with_a_local_manifest_only_charges_the_chunks(limited_download):
+    setup = limited_download
+    limiter = SpyLimiter(50)
+    run_download(setup, str(setup["local_manifest"]), limiter=limiter)
+    assert setup["destination"].read_bytes() == FILE_DATA
+    assert sum(limiter.consumed) == len(FILE_DATA)
+
+
+def test_download_manifest_charges_the_chunks(limited_download):
+    setup = limited_download
+    limiter = SpyLimiter(50)
+    downloader.download_manifest(
+        setup["loaded"],
+        setup["destination"],
+        setup["state_dir"],
+        timeout=5,
+        sleep=lambda seconds: None,
+        limiter=limiter,
+    )
+    assert setup["destination"].read_bytes() == FILE_DATA
+    assert sum(limiter.consumed) == len(FILE_DATA)
+    assert max(limiter.consumed) <= 50
+
+
+def test_download_without_limiter_is_unchanged(limited_download):
+    setup = limited_download
+    run_download(setup, setup["manifest_url"])
+    assert setup["destination"].read_bytes() == FILE_DATA
+
+
+def test_download_does_not_limit_the_verification_of_the_whole_file(limited_download):
+    setup = limited_download
+    limiter = SpyLimiter(50)
+    run_download(setup, str(setup["local_manifest"]), limiter=limiter)
+    # Hashing the final file reads the disk, not the network: nothing extra.
+    assert sum(limiter.consumed) == len(FILE_DATA)
+
+
+# --- chunks downloaded again after a wrong hash use the limiter (T14) ---
+
+
+def corrupt_chunk_3_once(server):
+    """Corrupt bytes 300-310 until another request arrives after chunk 3's."""
+    server.corrupt_range("/image.iso", 300, 310)
+
+    def hook(n):
+        if n >= 5:  # chunk 3 was request 4: it was served corrupted
+            server.corruptions.pop("/image.iso", None)
+
+    server.on_request("/image.iso", hook)
+
+
+def download_loaded(setup, destination, state_dir, **kwargs):
+    return downloader.download_manifest(
+        setup["loaded"],
+        destination,
+        state_dir,
+        timeout=5,
+        sleep=lambda seconds: None,
+        **kwargs,
+    )
+
+
+def test_a_chunk_repeated_after_a_wrong_hash_is_charged_again(
+    limited_download, http_server
+):
+    setup = limited_download
+    corrupt_chunk_3_once(http_server)
+    fake = SimulatedTime()
+    limiter = CountingLimiter(500, clock=fake.clock, sleep=fake.sleep)
+    download_loaded(setup, setup["destination"], setup["state_dir"], limiter=limiter)
+    assert setup["destination"].read_bytes() == FILE_DATA
+    chunk_3 = [r for r in http_server.requests if r.range == "bytes=300-399"]
+    assert len(chunk_3) == 2  # the chunk really was downloaded twice
+    assert limiter.total == len(FILE_DATA) + 100
+    assert limiter.total > len(FILE_DATA)
+    assert sum(fake.sleeps) == pytest.approx((limiter.total - limiter.capacity) / 500)
+
+
+def test_a_limited_download_ends_in_the_same_state_as_an_unlimited_one(
+    limited_download, http_server, tmp_path
+):
+    setup = limited_download
+    corrupt_chunk_3_once(http_server)
+    unlimited_destination = tmp_path / "out" / "unlimited.iso"
+    unlimited_state_dir = tmp_path / "state_unlimited"
+    download_loaded(setup, unlimited_destination, unlimited_state_dir)
+
+    corrupt_chunk_3_once(http_server)
+    fake = SimulatedTime()
+    limiter = RateLimiter(500, clock=fake.clock, sleep=fake.sleep)
+    download_loaded(setup, setup["destination"], setup["state_dir"], limiter=limiter)
+
+    loaded = setup["loaded"]
+    unlimited = state_module.load_state(unlimited_state_dir, loaded, unlimited_destination)
+    limited = state_module.load_state(setup["state_dir"], loaded, setup["destination"])
+    assert limited.chunk_states == unlimited.chunk_states == "C" * 10
+    assert limited.status == unlimited.status == state_module.COMPLETED
+    assert setup["destination"].read_bytes() == unlimited_destination.read_bytes()
+
+
+def test_a_chunk_that_never_validates_fails_the_same_way_with_a_limiter(
+    limited_download, http_server, tmp_path
+):
+    setup = limited_download
+    http_server.corrupt_range("/image.iso", 300, 310)
+    with pytest.raises(RetriesExhaustedError) as unlimited_error:
+        download_loaded(
+            setup, tmp_path / "out" / "a.iso", tmp_path / "state_a", max_retries=2
+        )
+
+    limiter = CountingLimiter(500, clock=lambda: 0.0, sleep=lambda seconds: None)
+    with pytest.raises(RetriesExhaustedError) as limited_error:
+        download_loaded(
+            setup,
+            setup["destination"],
+            setup["state_dir"],
+            max_retries=2,
+            limiter=limiter,
+        )
+    assert limited_error.value.exit_code == unlimited_error.value.exit_code
+    assert limited_error.value.exit_code == ExitCode.RETRIES_EXHAUSTED
+    assert str(limited_error.value) == str(unlimited_error.value)
+    # Chunk 3 was downloaded in the first pass and in the two retry passes.
+    assert limiter.total == 9 * 100 + 3 * 100
+
+
+# --- the limit is not saved and each run applies only its own (T15) ---
+
+from chunkget.errors import InterruptedByUser
+
+
+def state_file(setup):
+    key = state_module.state_key(setup["loaded"].global_hash, setup["destination"])
+    return state_module.state_path(setup["state_dir"], key)
+
+
+def start_over(setup):
+    """Remove everything a download leaves, so it can be run again."""
+    setup["destination"].unlink()
+    setup["saved_manifest"].unlink()
+    for path in setup["state_dir"].iterdir():
+        path.unlink()
+
+
+def interrupt_after_chunks(chunks):
+    """A listener that interrupts the download when ``chunks`` are done."""
+    done = [0]
+
+    def listener(event):
+        if isinstance(event, events.ChunkDone):
+            done[0] += 1
+            if done[0] == chunks:
+                raise InterruptedByUser("interrupted by the user")
+
+    return listener
+
+
+def image_requests(server):
+    return [r.range for r in server.requests if r.path == "/image.iso"]
+
+
+def test_the_state_and_the_manifest_are_the_same_with_and_without_a_limit(
+    limited_download,
+):
+    setup = limited_download
+    run_download(setup, setup["manifest_url"])
+    unlimited = (
+        state_file(setup).read_bytes(),
+        setup["saved_manifest"].read_bytes(),
+        setup["destination"].read_bytes(),
+    )
+    start_over(setup)
+
+    fake = SimulatedTime()
+    limiter = RateLimiter(500, clock=fake.clock, sleep=fake.sleep)
+    run_download(setup, setup["manifest_url"], limiter=limiter)
+    limited = (
+        state_file(setup).read_bytes(),
+        setup["saved_manifest"].read_bytes(),
+        setup["destination"].read_bytes(),
+    )
+    assert fake.sleeps  # the second run really was limited
+    assert limited == unlimited
+
+
+def test_the_limit_is_not_stored_in_any_file(limited_download):
+    import json
+
+    setup = limited_download
+    run_download(setup, setup["manifest_url"], limiter=RateLimiter(12345))
+    saved_state = json.loads(state_file(setup).read_text(encoding="utf-8"))
+    saved_manifest = json.loads(setup["saved_manifest"].read_text(encoding="utf-8"))
+    # Exactly the fields of plan 001: no new one holds the limit.
+    assert set(saved_state) == {
+        "state_version",
+        "manifest_id",
+        "destination",
+        "chunk_states",
+        "status",
+    }
+    assert set(saved_manifest) == {
+        "protocol_version",
+        "name",
+        "url",
+        "size",
+        "chunk_size",
+        "global_hash",
+        "chunks",
+    }
+    assert 12345 not in saved_state.values()
+    assert 12345 not in saved_manifest.values()
+    # The state directory holds the state and its lock, nothing else.
+    assert sorted(path.name for path in setup["state_dir"].iterdir()) == sorted(
+        [state_file(setup).name, state_file(setup).stem + ".lock"]
+    )
+
+
+def test_a_resumed_download_only_requests_the_pending_chunks(
+    limited_download, http_server
+):
+    setup = limited_download
+    with pytest.raises(InterruptedByUser):
+        download_loaded(
+            setup,
+            setup["destination"],
+            setup["state_dir"],
+            listener=interrupt_after_chunks(4),
+            limiter=SpyLimiter(50),
+        )
+    assert state_file(setup).exists()
+    assert state_module.load_state(
+        setup["state_dir"], setup["loaded"], setup["destination"]
+    ).chunk_states == "CCCCPPPPPP"
+    requests_before = len(image_requests(http_server))
+
+    limiter = SpyLimiter(50)
+    download_loaded(
+        setup, setup["destination"], setup["state_dir"], limiter=limiter
+    )
+    resumed = image_requests(http_server)[requests_before:]
+    assert resumed == ["bytes=%d-%d" % (start, start + 99) for start in range(400, 1000, 100)]
+    assert sum(limiter.consumed) == 600
+    assert setup["destination"].read_bytes() == FILE_DATA
+
+
+def test_a_resumed_download_applies_only_its_own_limit(limited_download):
+    setup = limited_download
+    first_time = SimulatedTime()
+    first = CountingLimiter(
+        500, clock=first_time.clock, sleep=first_time.sleep
+    )
+    with pytest.raises(InterruptedByUser):
+        download_loaded(
+            setup,
+            setup["destination"],
+            setup["state_dir"],
+            listener=interrupt_after_chunks(4),
+            limiter=first,
+        )
+    assert first.total == 400
+    slept_by_the_first = list(first_time.sleeps)
+
+    second_time = SimulatedTime()
+    second = CountingLimiter(
+        300, clock=second_time.clock, sleep=second_time.sleep
+    )
+    download_loaded(setup, setup["destination"], setup["state_dir"], limiter=second)
+    assert second.capacity == 300
+    assert second.total == 600  # only what was pending
+    assert sum(second_time.sleeps) == pytest.approx((600 - 300) / 300)
+    # The limiter of the first run is not used any more.
+    assert first.total == 400
+    assert first_time.sleeps == slept_by_the_first
+
+
+def test_a_download_resumed_without_a_limit_does_not_wait(limited_download):
+    setup = limited_download
+    fake = SimulatedTime()
+    first = CountingLimiter(100, clock=fake.clock, sleep=fake.sleep)
+    with pytest.raises(InterruptedByUser):
+        download_loaded(
+            setup,
+            setup["destination"],
+            setup["state_dir"],
+            listener=interrupt_after_chunks(4),
+            limiter=first,
+        )
+    slept = list(fake.sleeps)
+    assert slept  # the first run had to wait
+
+    download_loaded(setup, setup["destination"], setup["state_dir"])
+    assert setup["destination"].read_bytes() == FILE_DATA
+    assert first.total == 400
+    assert fake.sleeps == slept
+
+
+# --- one test with the real clock: the average rate is respected (T16) ---
+
+
+def test_a_real_download_does_not_exceed_the_rate(tmp_path, http_server):
+    import time
+
+    size = 1024 * 1024
+    rate = 1024 * 1024  # bytes per second
+    data = bytes((index * 13 + index // 251) % 256 for index in range(size))
+    source = tmp_path / "big.bin"
+    source.write_bytes(data)
+    url = http_server.serve("/big.bin", data)
+    loaded = manifest_builder.build_manifest(source, url, chunk_size=256 * 1024)
+    destination = tmp_path / "out.bin"
+
+    # A short burst window, so that the test lasts about a second.
+    started = time.monotonic()
+    limiter = RateLimiter(rate, burst_seconds=0.05)
+    downloader.download_manifest(
+        loaded,
+        destination,
+        tmp_path / "state",
+        timeout=5,
+        max_retries=0,
+        limiter=limiter,
+    )
+    elapsed = time.monotonic() - started
+
+    assert destination.read_bytes() == data
+    assert limiter.capacity == int(rate * 0.05)
+    # The average rate never exceeds the limit plus one burst...
+    assert elapsed >= (size - limiter.capacity) / rate - 0.001
+    # ...and the limiter does not slow the download down much more than that.
+    assert elapsed < 5

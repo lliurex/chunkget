@@ -164,14 +164,35 @@ def _exception_for(kind, text):
 
 
 class RangeStream:
-    """The body of a ranged response, checked against the expected length."""
+    """The body of a ranged response, checked against the expected length.
 
-    def __init__(self, response, expected_length):
+    With a ``limiter`` (see ``chunkget.ratelimit``) every read is cut to the
+    size the limiter allows and accounted for before the data is returned,
+    so a read can return fewer bytes than asked for (plan 002, D2).
+    """
+
+    def __init__(self, response, expected_length, limiter=None):
         self._response = response
         self._expected = expected_length
         self._received = 0
+        self._limiter = limiter
 
     def read(self, size=-1):
+        if self._limiter is None:
+            return self._read(size)
+        if size is None or size < 0:
+            blocks = []
+            while True:
+                block = self.read(self._limiter.capacity)
+                if not block:
+                    return b"".join(blocks)
+                blocks.append(block)
+        data = self._read(self._limiter.max_read(size))
+        if data:
+            self._limiter.consume(len(data))
+        return data
+
+    def _read(self, size):
         try:
             data = self._response.read(size)
         except (OSError, http.client.HTTPException) as error:
@@ -228,10 +249,11 @@ def _open_classified(url, timeout, headers):
         ) from None
 
 
-def open_range(url, start, end, timeout, *, total):
+def open_range(url, start, end, timeout, *, total, limiter=None):
     """Request the bytes ``start`` (inclusive) to ``end`` (exclusive) of ``url``.
 
     ``total`` is the size of the whole resource according to the manifest.
+    With a ``limiter`` the stream is read at the rate it allows.
     Returns a stream of exactly ``end - start`` bytes. Errors are classified:
     ``ServerIncompatibleError`` if the server does not honour the range,
     ``RetryableError`` for transient failures and ``NetworkError`` for the rest.
@@ -250,7 +272,7 @@ def open_range(url, start, end, timeout, *, total):
     except BaseException:
         response.close()
         raise
-    return RangeStream(response, end - start)
+    return RangeStream(response, end - start, limiter)
 
 
 def _check_range_response(response, start, end, total):
@@ -290,18 +312,38 @@ def _source_error(url, error):
     )
 
 
-def fetch_bytes(url, max_bytes, timeout):
+def _read_up_to(response, limit, limiter=None):
+    """Read at most ``limit`` bytes of ``response`` in blocks of the buffer size.
+
+    With a ``limiter`` each block is cut to what it allows and charged to it.
+    """
+    data = bytearray()
+    while len(data) < limit:
+        size = min(config.BUFFER_SIZE, limit - len(data))
+        if limiter is not None:
+            size = limiter.max_read(size)
+        block = response.read(size)
+        if not block:
+            break
+        if limiter is not None:
+            limiter.consume(len(block))
+        data += block
+    return bytes(data)
+
+
+def fetch_bytes(url, max_bytes, timeout, limiter=None):
     """Read a small resource into memory.
 
     Network and HTTP failures are source errors; a resource larger than
-    ``max_bytes`` is an invalid manifest.
+    ``max_bytes`` is an invalid manifest. With a ``limiter`` the body is read
+    at the rate it allows (plan 002, D2).
     """
     try:
         with open_url(url, timeout) as response:
             length = response.headers.get("Content-Length")
             if length is not None and length.isdigit() and int(length) > max_bytes:
                 raise _too_large(max_bytes)
-            data = response.read(max_bytes + 1)
+            data = _read_up_to(response, max_bytes + 1, limiter)
             # read(n) does not raise IncompleteRead when the body is cut.
             if length is not None and length.isdigit() and len(data) < int(length):
                 raise http.client.IncompleteRead(data, int(length) - len(data))

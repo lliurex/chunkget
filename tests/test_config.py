@@ -1,9 +1,10 @@
+import gettext
 from pathlib import Path
 
 import pytest
 
-from chunkget import config
-from chunkget.errors import UsageError
+from chunkget import config, i18n
+from chunkget.errors import ExitCode, UsageError
 
 KIB = 1024
 MIB = 1024 * KIB
@@ -45,6 +46,76 @@ def test_parse_size_invalid_reports_accepted_format(text):
     message = str(excinfo.value)
     assert "K, M or G" in message
     assert "100M" in message
+
+
+def test_rate_burst_window_is_one_second():
+    assert config.RATE_BURST_SECONDS == 1
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("1", 1),
+        ("500000", 500000),
+        ("512K", 512 * KIB),
+        ("512k", 512 * KIB),
+        ("2M", 2 * MIB),
+        ("2m", 2 * MIB),
+        ("999999999M", 999999999 * MIB),
+    ],
+)
+def test_parse_rate_valid(text, expected):
+    assert config.parse_rate(text) == expected
+
+
+INVALID_RATES = [
+    "0",
+    "-1",
+    "1.5M",
+    "2MB",
+    "2MiB",
+    " 2M",
+    "2 M",
+    "2G",
+    "M",
+    "",
+    "\u0663",  # Arabic-Indic digit three: not an ASCII digit
+]
+
+
+@pytest.mark.parametrize("text", INVALID_RATES)
+def test_parse_rate_invalid_is_a_usage_error(text):
+    with pytest.raises(UsageError) as excinfo:
+        config.parse_rate(text)
+    assert excinfo.value.exit_code == ExitCode.USAGE
+
+
+@pytest.mark.parametrize("text", INVALID_RATES)
+def test_parse_rate_invalid_reports_value_and_accepted_format(text):
+    with pytest.raises(UsageError) as excinfo:
+        config.parse_rate(text)
+    message = str(excinfo.value)
+    assert repr(text) in message
+    assert "positive integer" in message
+    assert "K or M" in message
+    assert "512K" in message
+    assert "2M" in message
+
+
+class MarkedTranslations(gettext.NullTranslations):
+    def gettext(self, message):
+        return "[translated] " + message
+
+
+def test_parse_rate_error_message_is_translatable():
+    previous = i18n.get_translation()
+    i18n.set_translation(MarkedTranslations())
+    try:
+        with pytest.raises(UsageError) as excinfo:
+            config.parse_rate("0")
+    finally:
+        i18n.set_translation(previous)
+    assert str(excinfo.value).startswith("[translated] ")
 
 
 GIB = 1024 * MIB

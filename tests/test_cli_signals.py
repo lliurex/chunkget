@@ -151,3 +151,90 @@ def test_main_from_another_thread_does_not_install_handlers(slow, capsys):
     thread.start()
     thread.join()
     assert result == [0]
+
+
+# --- a signal while the rate limiter is making the download wait (T22) ---
+
+import time
+
+SIGNAL_DELAY = 0.2  # seconds between the request of chunk 3 and the signal
+WAIT_LEFT = 1.0 - SIGNAL_DELAY  # what is still left of that wait when it comes
+
+
+def signal_in_the_wait_of_chunk_3(server, signum):
+    """Send ``signum`` shortly after chunk 3 is requested.
+
+    With ``--limit-rate 50`` and chunks of 50 bytes, the first chunk goes
+    through the initial burst and every next one makes the limiter sleep one
+    second after reading it, so the signal arrives in the middle of a wait.
+    Returns the list that receives the moment the signal was sent.
+    """
+    sent = []
+
+    def send():
+        sent.append(time.monotonic())
+        os.kill(os.getpid(), signum)
+
+    def hook(n):
+        if n == 3:
+            threading.Timer(SIGNAL_DELAY, send).start()
+
+    server.on_request("/image.iso", hook)
+    return sent
+
+
+@pytest.mark.parametrize(
+    "signum, code",
+    [(signal.SIGINT, 130), (signal.SIGTERM, 143)],
+    ids=["SIGINT", "SIGTERM"],
+)
+def test_a_signal_during_a_limiter_wait_ends_the_download_at_once(
+    slow, capsys, signum, code
+):
+    server = slow[3]
+    server.delays.clear()
+    sent = signal_in_the_wait_of_chunk_3(server, signum)
+    assert download(slow, "--limit-rate", "50") == code
+    left_at = time.monotonic()
+    assert len(sent) == 1
+    # The wait that was left (0.8 s) is not waited for.
+    assert left_at - sent[0] < WAIT_LEFT / 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    lines = [l for l in captured.err.splitlines() if l.startswith("chunkget: error: ")]
+    assert len(lines) == 1
+
+
+def test_the_validated_chunks_are_kept_after_a_signal_in_a_limiter_wait(slow, capsys):
+    server = slow[3]
+    server.delays.clear()
+    signal_in_the_wait_of_chunk_3(server, signal.SIGINT)
+    assert download(slow, "--limit-rate", "50") == 130
+    # Chunks 1 and 2 were validated; chunk 3 was read but not trusted.
+    assert saved_states(slow) == "CCPPP"
+    assert sorted(p.suffix for p in slow[1].iterdir()) == [".json", ".lock"]
+
+
+def test_the_download_resumes_after_a_signal_in_a_limiter_wait(slow, capsys):
+    server = slow[3]
+    server.delays.clear()
+    signal_in_the_wait_of_chunk_3(server, signal.SIGINT)
+    assert download(slow, "--limit-rate", "50") == 130
+    server.hooks.clear()
+    server.requests.clear()
+    capsys.readouterr()
+    assert download(slow) == 0  # resumed without a limit: nothing to wait for
+    assert [r.range for r in server.requests] == [
+        "bytes=100-149", "bytes=150-199", "bytes=200-249"
+    ]
+    assert slow[2].read_bytes() == CONTENT
+    assert saved_states(slow) == "CCCCC"
+
+
+def test_handlers_are_restored_after_a_signal_in_a_limiter_wait(slow, capsys):
+    before = (signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM))
+    server = slow[3]
+    server.delays.clear()
+    signal_in_the_wait_of_chunk_3(server, signal.SIGINT)
+    assert download(slow, "--limit-rate", "50") == 130
+    assert (signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGTERM)) == before

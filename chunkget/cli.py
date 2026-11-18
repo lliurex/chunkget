@@ -6,7 +6,15 @@ import signal
 import sys
 
 import chunkget
-from chunkget import config, downloader, events, hashing, http, publisher
+from chunkget import (
+    config,
+    downloader,
+    events,
+    hashing,
+    http,
+    publisher,
+    ratelimit,
+)
 from chunkget.errors import (
     ChunkgetError,
     DestinationExistsError,
@@ -125,6 +133,15 @@ def build_parser():
         action="store_true",
         help=_("answer yes when asked whether to overwrite a file"),
     )
+    download.add_argument(
+        "--limit-rate",
+        metavar="RATE",
+        help=_(
+            "limit the download speed to RATE bytes per second, with an "
+            "optional suffix K or M (powers of 1024), e.g. 512K, 2M "
+            "(default: no limit)"
+        ),
+    )
     _add_network_options(download)
     download.set_defaults(handler=_download)
     return parser
@@ -175,6 +192,8 @@ def resolve_options(args):
             args.algorithm = config.DEFAULT_ALGORITHM
         else:
             hashing.validate_algorithm(args.algorithm)
+    if hasattr(args, "limit_rate") and args.limit_rate is not None:
+        args.limit_rate = config.parse_rate(args.limit_rate)
     if args.max_retries is None:
         args.max_retries = config.DEFAULT_MAX_RETRIES
     else:
@@ -436,6 +455,12 @@ class _DownloadReporter:
             sys.stderr.write(line + "\n")
         sys.stderr.flush()
 
+    def announce_rate_limit(self, rate):
+        """Tell the user the speed limit that is applied (RF-9)."""
+        self._message(
+            _("Limiting download speed to {rate}/s").format(rate=_format_size(rate))
+        )
+
     def finish(self):
         """End a progress line that is still being rewritten."""
         if self._open_line:
@@ -489,6 +514,11 @@ def _download(args):
 
 
 def _run_download(args, reporter):
+    # One limiter for the whole run: the manifest and the chunks share it.
+    limiter = None
+    if args.limit_rate is not None:
+        limiter = ratelimit.RateLimiter(args.limit_rate)
+        reporter.announce_rate_limit(args.limit_rate)
     # The questions are asked when the core reports the conflict; it is then
     # called again with the answer already given.
     overwrite_manifest = args.yes
@@ -500,6 +530,7 @@ def _run_download(args, reporter):
                 args.manifest_file,
                 overwrite_manifest,
                 reporter,
+                limiter=limiter,
             )
             break
         except OutputExistsError as error:
@@ -517,6 +548,7 @@ def _run_download(args, reporter):
                 restart=args.restart,
                 overwrite=overwrite,
                 listener=reporter,
+                limiter=limiter,
             )
             break
         except DestinationExistsError as error:
