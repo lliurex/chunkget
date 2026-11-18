@@ -2009,3 +2009,173 @@ def test_a_chunk_that_never_validates_fails_the_same_way_with_a_limiter(
     assert str(limited_error.value) == str(unlimited_error.value)
     # Chunk 3 was downloaded in the first pass and in the two retry passes.
     assert limiter.total == 9 * 100 + 3 * 100
+
+
+# --- the limit is not saved and each run applies only its own (T15) ---
+
+from chunkget.errors import InterruptedByUser
+
+
+def state_file(setup):
+    key = state_module.state_key(setup["loaded"].global_hash, setup["destination"])
+    return state_module.state_path(setup["state_dir"], key)
+
+
+def start_over(setup):
+    """Remove everything a download leaves, so it can be run again."""
+    setup["destination"].unlink()
+    setup["saved_manifest"].unlink()
+    for path in setup["state_dir"].iterdir():
+        path.unlink()
+
+
+def interrupt_after_chunks(chunks):
+    """A listener that interrupts the download when ``chunks`` are done."""
+    done = [0]
+
+    def listener(event):
+        if isinstance(event, events.ChunkDone):
+            done[0] += 1
+            if done[0] == chunks:
+                raise InterruptedByUser("interrupted by the user")
+
+    return listener
+
+
+def image_requests(server):
+    return [r.range for r in server.requests if r.path == "/image.iso"]
+
+
+def test_the_state_and_the_manifest_are_the_same_with_and_without_a_limit(
+    limited_download,
+):
+    setup = limited_download
+    run_download(setup, setup["manifest_url"])
+    unlimited = (
+        state_file(setup).read_bytes(),
+        setup["saved_manifest"].read_bytes(),
+        setup["destination"].read_bytes(),
+    )
+    start_over(setup)
+
+    fake = SimulatedTime()
+    limiter = RateLimiter(500, clock=fake.clock, sleep=fake.sleep)
+    run_download(setup, setup["manifest_url"], limiter=limiter)
+    limited = (
+        state_file(setup).read_bytes(),
+        setup["saved_manifest"].read_bytes(),
+        setup["destination"].read_bytes(),
+    )
+    assert fake.sleeps  # the second run really was limited
+    assert limited == unlimited
+
+
+def test_the_limit_is_not_stored_in_any_file(limited_download):
+    import json
+
+    setup = limited_download
+    run_download(setup, setup["manifest_url"], limiter=RateLimiter(12345))
+    saved_state = json.loads(state_file(setup).read_text(encoding="utf-8"))
+    saved_manifest = json.loads(setup["saved_manifest"].read_text(encoding="utf-8"))
+    # Exactly the fields of plan 001: no new one holds the limit.
+    assert set(saved_state) == {
+        "state_version",
+        "manifest_id",
+        "destination",
+        "chunk_states",
+        "status",
+    }
+    assert set(saved_manifest) == {
+        "protocol_version",
+        "name",
+        "url",
+        "size",
+        "chunk_size",
+        "global_hash",
+        "chunks",
+    }
+    assert 12345 not in saved_state.values()
+    assert 12345 not in saved_manifest.values()
+    # The state directory holds the state and its lock, nothing else.
+    assert sorted(path.name for path in setup["state_dir"].iterdir()) == sorted(
+        [state_file(setup).name, state_file(setup).stem + ".lock"]
+    )
+
+
+def test_a_resumed_download_only_requests_the_pending_chunks(
+    limited_download, http_server
+):
+    setup = limited_download
+    with pytest.raises(InterruptedByUser):
+        download_loaded(
+            setup,
+            setup["destination"],
+            setup["state_dir"],
+            listener=interrupt_after_chunks(4),
+            limiter=SpyLimiter(50),
+        )
+    assert state_file(setup).exists()
+    assert state_module.load_state(
+        setup["state_dir"], setup["loaded"], setup["destination"]
+    ).chunk_states == "CCCCPPPPPP"
+    requests_before = len(image_requests(http_server))
+
+    limiter = SpyLimiter(50)
+    download_loaded(
+        setup, setup["destination"], setup["state_dir"], limiter=limiter
+    )
+    resumed = image_requests(http_server)[requests_before:]
+    assert resumed == ["bytes=%d-%d" % (start, start + 99) for start in range(400, 1000, 100)]
+    assert sum(limiter.consumed) == 600
+    assert setup["destination"].read_bytes() == FILE_DATA
+
+
+def test_a_resumed_download_applies_only_its_own_limit(limited_download):
+    setup = limited_download
+    first_time = SimulatedTime()
+    first = CountingLimiter(
+        500, clock=first_time.clock, sleep=first_time.sleep
+    )
+    with pytest.raises(InterruptedByUser):
+        download_loaded(
+            setup,
+            setup["destination"],
+            setup["state_dir"],
+            listener=interrupt_after_chunks(4),
+            limiter=first,
+        )
+    assert first.total == 400
+    slept_by_the_first = list(first_time.sleeps)
+
+    second_time = SimulatedTime()
+    second = CountingLimiter(
+        300, clock=second_time.clock, sleep=second_time.sleep
+    )
+    download_loaded(setup, setup["destination"], setup["state_dir"], limiter=second)
+    assert second.capacity == 300
+    assert second.total == 600  # only what was pending
+    assert sum(second_time.sleeps) == pytest.approx((600 - 300) / 300)
+    # The limiter of the first run is not used any more.
+    assert first.total == 400
+    assert first_time.sleeps == slept_by_the_first
+
+
+def test_a_download_resumed_without_a_limit_does_not_wait(limited_download):
+    setup = limited_download
+    fake = SimulatedTime()
+    first = CountingLimiter(100, clock=fake.clock, sleep=fake.sleep)
+    with pytest.raises(InterruptedByUser):
+        download_loaded(
+            setup,
+            setup["destination"],
+            setup["state_dir"],
+            listener=interrupt_after_chunks(4),
+            limiter=first,
+        )
+    slept = list(fake.sleeps)
+    assert slept  # the first run had to wait
+
+    download_loaded(setup, setup["destination"], setup["state_dir"])
+    assert setup["destination"].read_bytes() == FILE_DATA
+    assert first.total == 400
+    assert fake.sleeps == slept

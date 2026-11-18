@@ -112,7 +112,7 @@ Derivadas de `spec.md` y `plan.md`. Las referencias «D2», «P1», «sección 3
   - Solo test (más ajustes si falla): ningún camino de reintento se salta el limitador.
   - Hecho cuando: `tests/test_downloader.py`, con un servidor que corrompe un fragmento la primera vez, comprueba que la descarga termina con el hash global correcto, que los bytes consumidos del limitador incluyen los del fragmento repetido (son mayores que el tamaño del fichero) y que el código de salida y el estado final son los mismos que sin limitador.
 
-- [ ] **T15 — El límite no se guarda y la reanudación es independiente**
+- [x] **T15 — El límite no se guarda y la reanudación es independiente**
   - RF/RNF: RF-6, RF-7
   - Depende de: T13
   - Solo tests (más ajustes si fallan).
