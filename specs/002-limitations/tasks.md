@@ -134,7 +134,7 @@ Derivadas de `spec.md` y `plan.md`. Las referencias «D2», «P1», «sección 3
   - En `cli.py`: añadir `--limit-rate RATE` solo al subcomando `download` y validar en `resolve_options` con `config.parse_rate` (D5), antes de cualquier conexión. Texto de ayuda traducible.
   - Hecho cuando: `tests/test_cli_options.py` comprueba que `download --limit-rate 0` y `--limit-rate 2MB` terminan con código 2 y un mensaje en stderr con el formato admitido, que el contador de peticiones del servidor local es 0, que `make-manifest --limit-rate 1M` termina con código 2 por opción desconocida, y que `--limit-rate 2M` válido no da error de uso.
 
-- [ ] **T18 — Un único limitador por ejecución en la CLI**
+- [x] **T18 — Un único limitador por ejecución en la CLI**
   - RF/RNF: RF-1, RF-5, RF-6, RF-8
   - Depende de: T13, T17
   - En `_run_download`: si `args.limit_rate` es `None`, no se crea limitador; si no, se crea **uno** y se pasa a `obtain_manifest` y a `download_manifest` (D3).

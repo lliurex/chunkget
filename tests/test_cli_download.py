@@ -688,3 +688,101 @@ def test_a_valid_limit_rate_is_not_a_usage_error(env, served, capsys):
     assert code == 0
     assert "error" not in err
     assert (env / "image.iso").read_bytes() == CONTENT
+
+
+# --- one limiter per run, shared by the manifest and the chunks (T18) ---
+
+from chunkget import downloader, ratelimit
+
+
+@pytest.fixture
+def limiters(monkeypatch):
+    """Record every RateLimiter built and what it is charged."""
+    created = []
+
+    class Recording(ratelimit.RateLimiter):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.total = 0
+            created.append(self)
+
+        def consume(self, n):
+            self.total += n
+            super().consume(n)
+
+    monkeypatch.setattr(ratelimit, "RateLimiter", Recording)
+    return created
+
+
+@pytest.fixture
+def received(monkeypatch):
+    """The ``limiter`` that the CLI gives to each step of the download."""
+    seen = {}
+
+    def spy(name):
+        original = getattr(downloader, name)
+
+        def wrapper(*args, **kwargs):
+            seen.setdefault(name, []).append(kwargs.get("limiter", "not given"))
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(downloader, name, wrapper)
+
+    spy("obtain_manifest")
+    spy("download_manifest")
+    return seen
+
+
+def test_a_limit_builds_exactly_one_limiter_with_that_rate(
+    env, served, capsys, limiters, received
+):
+    _server, path, _url = served
+    code, out, err = run(capsys, "download", str(path), "--limit-rate", "2M")
+    assert code == 0
+    assert len(limiters) == 1
+    assert limiters[0].rate == 2 * 1024 * 1024
+
+
+def test_the_same_limiter_reaches_the_manifest_and_the_chunks(
+    env, served, capsys, limiters, received
+):
+    _server, path, _url = served
+    run(capsys, "download", str(path), "--limit-rate", "2M")
+    assert received["obtain_manifest"] == [limiters[0]]
+    assert received["download_manifest"] == [limiters[0]]
+    assert received["obtain_manifest"][0] is received["download_manifest"][0]
+
+
+def test_without_a_limit_no_limiter_is_built_and_none_is_passed(
+    env, served, capsys, limiters, received
+):
+    _server, path, _url = served
+    code, out, err = run(capsys, "download", str(path))
+    assert code == 0
+    assert limiters == []
+    assert received["obtain_manifest"] == [None]
+    assert received["download_manifest"] == [None]
+
+
+def test_the_limiter_is_charged_the_manifest_and_the_file(
+    env, served, capsys, limiters
+):
+    _server, path, manifest_url = served
+    code, out, err = run(capsys, "download", manifest_url, "--limit-rate", "2M")
+    assert code == 0
+    assert len(limiters) == 1
+    assert limiters[0].total == len(path.read_bytes()) + len(CONTENT)
+    assert (env / "image.iso").read_bytes() == CONTENT
+
+
+def test_a_confirmation_does_not_build_another_limiter(
+    env, served, capsys, limiters, monkeypatch
+):
+    _server, path, _url = served
+    (env / "image.iso").write_bytes(b"something else")
+    monkeypatch.setattr(cli, "_is_interactive", lambda: True)
+    monkeypatch.setattr(cli, "_ask", lambda prompt: "y")
+    code, out, err = run(capsys, "download", str(path), "--limit-rate", "2M")
+    assert code == 0
+    assert len(limiters) == 1  # asked once, called again with the same limiter
+    assert (env / "image.iso").read_bytes() == CONTENT

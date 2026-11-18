@@ -6,7 +6,15 @@ import signal
 import sys
 
 import chunkget
-from chunkget import config, downloader, events, hashing, http, publisher
+from chunkget import (
+    config,
+    downloader,
+    events,
+    hashing,
+    http,
+    publisher,
+    ratelimit,
+)
 from chunkget.errors import (
     ChunkgetError,
     DestinationExistsError,
@@ -500,6 +508,10 @@ def _download(args):
 
 
 def _run_download(args, reporter):
+    # One limiter for the whole run: the manifest and the chunks share it.
+    limiter = None
+    if args.limit_rate is not None:
+        limiter = ratelimit.RateLimiter(args.limit_rate)
     # The questions are asked when the core reports the conflict; it is then
     # called again with the answer already given.
     overwrite_manifest = args.yes
@@ -511,6 +523,7 @@ def _run_download(args, reporter):
                 args.manifest_file,
                 overwrite_manifest,
                 reporter,
+                limiter=limiter,
             )
             break
         except OutputExistsError as error:
@@ -528,6 +541,7 @@ def _run_download(args, reporter):
                 restart=args.restart,
                 overwrite=overwrite,
                 listener=reporter,
+                limiter=limiter,
             )
             break
         except DestinationExistsError as error:
