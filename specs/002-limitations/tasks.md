@@ -94,7 +94,7 @@ Derivadas de `spec.md` y `plan.md`. Las referencias «D2», «P1», «sección 3
   - Añadir `limiter=None` al final de `download_chunk`, `run_pass` y `run_passes` y pasarlo a `open_range`.
   - Hecho cuando: `tests/test_downloader.py` comprueba que `run_passes` con un limitador simulado descarga un manifest local de varios fragmentos y que la suma de bytes consumidos en el limitador es igual al tamaño del fichero; los tests existentes pasan sin cambios.
 
-- [ ] **T12 — Propagar `limiter` por la lectura del manifest**
+- [x] **T12 — Propagar `limiter` por la lectura del manifest**
   - RF/RNF: RF-5
   - Depende de: T09
   - Añadir `limiter=None` al final de `read_manifest`, `resolve_manifest` y `obtain_manifest` y pasarlo a `fetch_bytes`.

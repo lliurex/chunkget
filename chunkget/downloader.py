@@ -25,24 +25,27 @@ def is_url(text):
     return _URL_RE.match(str(text)) is not None
 
 
-def read_manifest(source, timeout):
+def read_manifest(source, timeout, limiter=None):
     """Return ``(manifest, data)``: the validated manifest and, if it came
-    from a URL, the bytes received (``None`` for a local file)."""
+    from a URL, the bytes received (``None`` for a local file).
+
+    A ``limiter`` limits the reading of a manifest that comes from a URL.
+    """
     text = str(source)
     if is_url(text):
         http.validate_url(text)
-        data = http.fetch_bytes(text, config.MAX_MANIFEST_BYTES, timeout)
+        data = http.fetch_bytes(text, config.MAX_MANIFEST_BYTES, timeout, limiter)
         return manifest.load_manifest(data), data
     return manifest.load_manifest_file(source), None
 
 
-def resolve_manifest(source, timeout=config.DEFAULT_TIMEOUT):
+def resolve_manifest(source, timeout=config.DEFAULT_TIMEOUT, limiter=None):
     """Return the validated manifest named by ``source``.
 
     ``source`` is a local path or an ``http(s)`` URL, told apart by its
     scheme. Any other URL scheme is a ``SourceError``. Nothing is written.
     """
-    return read_manifest(source, timeout)[0]
+    return read_manifest(source, timeout, limiter)[0]
 
 
 def obtain_manifest(
@@ -51,15 +54,17 @@ def obtain_manifest(
     manifest_file=None,
     overwrite_manifest=False,
     listener=None,
+    limiter=None,
 ):
     """Resolve the manifest of a download, keeping a local copy of a remote one.
 
     A manifest read from a URL is validated, saved as a local file (see
     ``manifest.save_manifest``) and a ``ManifestSaved`` event is sent to
     ``listener``; the download goes on with the validated manifest in
-    memory. A local manifest is used as it is and nothing is written.
+    memory. A local manifest is used as it is and nothing is written. A
+    ``limiter`` limits the reading of a manifest that comes from a URL.
     """
-    loaded, data = read_manifest(source, timeout)
+    loaded, data = read_manifest(source, timeout, limiter)
     if data is not None:
         path = manifest.save_manifest(data, manifest_file, overwrite_manifest)
         if listener is not None:

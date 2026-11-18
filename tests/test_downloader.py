@@ -1715,3 +1715,85 @@ def test_run_passes_with_a_real_limiter_waits_what_the_rate_requires(pass_setup)
 def test_run_passes_without_limiter_is_unchanged(pass_setup):
     assert run_passes(pass_setup) == []
     assert pass_setup[1].read_bytes() == CONTENT
+
+
+# --- the rate limiter goes through the reading of the manifest (T12) ---
+
+
+def test_obtain_manifest_charges_the_url_manifest_to_the_limiter(
+    manifest_file, http_server, workdir
+):
+    manifest, path = manifest_file
+    url = http_server.serve("/m.manifest", path.read_bytes())
+    limiter = SpyLimiter(50)
+    result = downloader.obtain_manifest(url, 5, limiter=limiter)
+    assert result == manifest
+    assert sum(limiter.consumed) == len(path.read_bytes())
+    assert max(limiter.consumed) <= 50
+    assert (workdir / DEFAULT_NAME).read_bytes() == path.read_bytes()
+
+
+def test_obtain_manifest_does_not_charge_a_local_manifest(manifest_file, workdir):
+    manifest, path = manifest_file
+    limiter = SpyLimiter(50)
+    result = downloader.obtain_manifest(str(path), 5, limiter=limiter)
+    assert result == manifest
+    assert limiter.consumed == []
+
+
+def test_read_manifest_charges_the_url_manifest_to_the_limiter(
+    manifest_file, http_server
+):
+    manifest, path = manifest_file
+    url = http_server.serve("/m.manifest", path.read_bytes())
+    limiter = SpyLimiter(50)
+    result, data = downloader.read_manifest(url, 5, limiter=limiter)
+    assert result == manifest
+    assert data == path.read_bytes()
+    assert sum(limiter.consumed) == len(data)
+
+
+def test_resolve_manifest_charges_the_url_manifest_to_the_limiter(
+    manifest_file, http_server
+):
+    manifest, path = manifest_file
+    url = http_server.serve("/m.manifest", path.read_bytes())
+    limiter = SpyLimiter(50)
+    assert downloader.resolve_manifest(url, 5, limiter=limiter) == manifest
+    assert sum(limiter.consumed) == len(path.read_bytes())
+
+
+def test_obtain_manifest_with_a_real_limiter_waits_what_the_rate_requires(
+    manifest_file, http_server, workdir
+):
+    _manifest, path = manifest_file
+    url = http_server.serve("/m.manifest", path.read_bytes())
+    now = [0.0]
+    sleeps = []
+
+    def sleep(seconds):
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    limiter = RateLimiter(200, clock=lambda: now[0], sleep=sleep)
+    downloader.obtain_manifest(url, 5, limiter=limiter)
+    size = len(path.read_bytes())
+    assert size > limiter.capacity  # the manifest does not fit in the burst
+    assert sum(sleeps) == pytest.approx((size - limiter.capacity) / 200)
+
+
+def test_a_bad_manifest_from_a_url_is_still_rejected_with_a_limiter(
+    http_server, workdir
+):
+    url = http_server.serve("/m.manifest", b"not a manifest")
+    with pytest.raises(ManifestInvalidError):
+        downloader.obtain_manifest(url, 5, limiter=SpyLimiter(5))
+    assert os.listdir(workdir) == []
+
+
+def test_obtain_manifest_without_limiter_is_unchanged(
+    manifest_file, http_server, workdir
+):
+    manifest, path = manifest_file
+    url = http_server.serve("/m.manifest", path.read_bytes())
+    assert downloader.obtain_manifest(url, 5) == manifest
