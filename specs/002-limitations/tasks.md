@@ -128,7 +128,7 @@ Derivadas de `spec.md` y `plan.md`. Las referencias «D2», «P1», «sección 3
 
 ## Fase 4 — Línea de comandos
 
-- [ ] **T17 — Opción `--limit-rate` y su validación**
+- [x] **T17 — Opción `--limit-rate` y su validación**
   - RF/RNF: RF-3, RNF-2
   - Depende de: T02
   - En `cli.py`: añadir `--limit-rate RATE` solo al subcomando `download` y validar en `resolve_options` con `config.parse_rate` (D5), antes de cualquier conexión. Texto de ayuda traducible.

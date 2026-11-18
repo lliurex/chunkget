@@ -665,3 +665,26 @@ def test_retry_messages_are_translatable(env, served, capsys, fast):
         i18n.set_translation(previous)
     assert code == 7
     assert last_line(err).startswith(PREFIX + "«T»")
+
+
+# --- --limit-rate is validated before anything is transferred (T17) ---
+
+
+@pytest.mark.parametrize("text", ["0", "2MB", "1.5M", "-1"])
+def test_an_invalid_limit_rate_transfers_nothing(env, served, capsys, text):
+    server, path, manifest_url = served
+    for source in (str(path), manifest_url):
+        code, out, err = run(capsys, "download", source, "--limit-rate=" + text)
+        assert code == 2
+        assert out == ""
+        assert "K or M" in err
+        assert server.requests == []
+    assert list(env.iterdir()) == []
+
+
+def test_a_valid_limit_rate_is_not_a_usage_error(env, served, capsys):
+    server, path, _url = served
+    code, out, err = run(capsys, "download", str(path), "--limit-rate", "2M")
+    assert code == 0
+    assert "error" not in err
+    assert (env / "image.iso").read_bytes() == CONTENT

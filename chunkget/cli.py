@@ -125,6 +125,15 @@ def build_parser():
         action="store_true",
         help=_("answer yes when asked whether to overwrite a file"),
     )
+    download.add_argument(
+        "--limit-rate",
+        metavar="RATE",
+        help=_(
+            "limit the download speed to RATE bytes per second, with an "
+            "optional suffix K or M (powers of 1024), e.g. 512K, 2M "
+            "(default: no limit)"
+        ),
+    )
     _add_network_options(download)
     download.set_defaults(handler=_download)
     return parser
@@ -175,6 +184,8 @@ def resolve_options(args):
             args.algorithm = config.DEFAULT_ALGORITHM
         else:
             hashing.validate_algorithm(args.algorithm)
+    if hasattr(args, "limit_rate") and args.limit_rate is not None:
+        args.limit_rate = config.parse_rate(args.limit_rate)
     if args.max_retries is None:
         args.max_retries = config.DEFAULT_MAX_RETRIES
     else:
