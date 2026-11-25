@@ -9,11 +9,14 @@ Existen usuarios que quieren descargar ficheros muy grandes ( >3Gb ) en un entor
 
 ## 3. Objetivo
 
+Se define `pool` como el directorio que contiene la informacion necesaria ( tanto manifests como ficheros con informacion adicional ) para consultar y gestionar las descargas de ficheros de un origen.
+
 Se ha de crear una herramienta llamada cgsrv que tendra los siguientes comandos:
- * update: Crea o actualiza un listado con los ficheros que puede descargar el sistema de los origenes que tenga configurados. Este listado se llamara a partir de ahora pool. 
- * list: Lista todos los ficheros disponibles en pool para ser descargados. 
- * search: Busca entre los ficheros del pool que coincidan con una busqueda difusa de una palabra proporcionada. 
- * Se permite usar ficheros temporales para la actualizacion del pool.
+ * update: Crea o actualiza un pool con los datos de una fuente remota a modo de base de datos para que pueda usarse por el resto de herramientas.
+ * list: lista todos los ficheros que puede instalar de un repositorio que se le indique y que sea valido. Si no se le da ningun repositorio por defecto muestra todos los que sean validos.
+ * search: Busca entre todos los pools que sean validos que coincidan con una expresion regular.
+ * Se permite usar ficheros temporales para la actualizacion de los ficheros de un pool.
+
 # 4. Alcance
 
 ### Incluye
@@ -28,59 +31,88 @@ Se ha de crear una herramienta llamada cgsrv que tendra los siguientes comandos:
 
  * Gestionar las descargas.
  * Compartir los ficheros descargados con otros ordenadores ( spec futura )
- * gestionar que usuarios tienen privilegios para ejecutar las tareas. Solo pueden hacerlo usuarios con privilegios
+ * Gestion de usuarios que tienen permisos
  * Dar soporte a otras plataformas que no sean linux.
- * crear una gestion de los distintos origenes. Los origenes se indicaran con una url en un fichero que creara un administrador del equipo
+ * crear una gestion de los distintos origenes. Los origenes se indicaran mediante ficheros de configuracion.
 
 ## 5. Comportamiento esperado
 
- * El administrador del equipo configura uno o varios origenes de ficheros
+ * El administrador del equipo configura uno o varios origenes de ficheros.
  * Un usuario con privilegios actualiza la informacion de estos origenes.
- * Si el pool no existe cuando se hace un update, se crea en ese comportamiento.
- * El usuario busca el fichero que quiere descargar ya sea con `list` para verlos todos o mediante `search` para buscar uno especifico
- * Al mostrar el listado de los ficheros disponibles se mostrara con un prefijo indicando el origen. En caso de ser el mismo fichero se agruparan pero se seguiran mostrando los distintos origenes.
- * cualquier usuario podra llamar la funcion `list` o `search` sin requerir identificacion ni autenticacion. `update` solo se podra llamar con un usuario privilegiado que debera ser implementado con soporte para polkit, sudo o root.
+ * Cuando se realiza un update, por cada pool valido si este no existe en el sistema, se crea los ficheros necesarios para su funcionamiento.
+ * El usuario busca el fichero que quiere descargar ya sea con `list` o mediante `search` para buscar algo que coincida con la cadena facilitada.
+ * Los resultados obtenidos con `list` o `search` de los ficheros disponibles se mostraran ordenados alfabeticamente con un prefijo indicando el origen. En caso de ser el mismo fichero se agruparan pero se seguiran mostrando los distintos origenes.
+ * cualquier usuario podra llamar la funcion `list` o `search` sin requerir identificacion ni autenticacion. 
+ * `update` solo se podra llamar con un usuario privilegiado que debera ser implementado con soporte para polkit, sudo o root.
  * Las configuraciones, los pools y los manifest que se descarguen han de ser globales del equipo, no de usuario.
- * Cualquier cosa necesaria para relacionar manifests con origenes tendra que ir en el pool. No se modifica ningun manifest.
+ * Cualquier dato necesaria para relacionar manifests con origenes tendra que ir en el pool. No se añaden campos a los manifest descargados de origen.
 
 ## 6. Requisitos funcionales
+
  * RF-1: Estructura de configuracion
-    - Sera un fichero tipo ini file que contendra la seccion `options`, que contendra opciones de la ejecucion del servicio. Las otras secciones se trataran como los diferentes origenes
-    - Existira tambien un directorio con terminacion `.d` que se podran dejar configuraciones extras y se leeran despues del fichero original.
-    - El fichero de configuracion original y la ruta de configuraciones extras se definiran en el plan.
-    - Las secciones de origenes tendran obligatoriamente un atributo llamado `url`, que definira la url a consultar para obtener la informacion.
-    - En el momento de consulta, al campo `url` se le añadira al final `chunkget.index`, que contendra el nombre de los manifest que ha de descargarse de ese origen.
+    - RF-1.1: Sera un fichero tipo ini file, codificado en UTF-8, que contendra la seccion `options`, que contendra opciones de la ejecucion del servicio. Las otras secciones se trataran como los diferentes origenes.
+    - RF-1.2: Existira tambien un directorio con terminacion `.d` en el que se podran dejar configuraciones extras y que se leeran despues del fichero original. Solo se leen los ficheros terminados en `.conf` que no esten ocultos, en orden alfabetico (independiente del idioma del sistema). El resto se ignoran.
+    - RF-1.3: El fichero de configuracion original y la ruta de configuraciones extras se definiran en el plan. Si no existe el fichero original pero si hay ficheros en el directorio `.d`, la configuracion es valida.
+    - RF-1.4: Solo se tienen en cuenta los ficheros de configuracion que pertenezcan a root y que no puedan ser modificados por otros usuarios. El resto se ignoran avisando al usuario.
+    - RF-1.5: Los comentarios ocupan una linea completa y empiezan por `#` o `;`. No se admiten comentarios al final de una linea. Los valores se leen de forma literal: no existe una seccion de valores por defecto heredada por las demas ni sustitucion de variables.
+    - RF-1.6: Cada fichero se valida por separado. Un fichero con errores de sintaxis o con una seccion repetida dentro de el mismo se ignora completo, avisando al usuario, y se sigue con el resto de ficheros.
+    - RF-1.7: La seccion `options` puede aparecer en varios ficheros. Cada opcion toma el valor del ultimo fichero leido que la defina. Las opciones, sus valores por defecto y sus rangos se definen en el plan. Como minimo existiran opciones para: la version del formato de configuracion. Valores como el tiempo maximo de espera de red, y de los manifests, el proxy de red (el servicio no hereda el entorno del usuario) y un certificado adicional de confianza para servidores internos, podran ser definidos por el administrador si fuese necesario.
+    - RF-1.8: Si una opcion tiene un valor no valido se avisa al usuario y se usa su valor por defecto, salvo las opciones de proxy y de certificado: un valor no valido en ellas aborta el `update` sin modificar el pool.
+    - RF-1.9: Si la version del formato de configuracion es superior a la soportada se avisa al usuario y se intenta leer igualmente.
+    - RF-1.10: El nombre de un origen es el nombre de su seccion. Solo puede contener letras minusculas sin acentos, digitos, `-` y `_`, ha de empezar por letra o digito y tener como maximo 63 caracteres. `options` es un nombre reservado. Un origen con un nombre no valido se ignora avisando al usuario. 
+    - RF-1.11: Las secciones de origenes tendran obligatoriamente un atributo llamado `url`, que definira la url a consultar para obtener la informacion, y opcionalmente un atributo `enabled` (`yes`/`no`, por defecto `yes`) para desactivar el origen sin borrarlo.
+    - RF-1.12: El campo `url` ha de usar el esquema `http` o `https`, tener servidor y no puede contener credenciales, parametros de consulta (`?`) ni fragmento (`#`). Se normaliza: esquema y servidor en minusculas, sin puerto por defecto, sin segmentos `.` ni `..`. Si la url no termina con `/` se debera añadir mediante logica. Un origen con una `url` no valida se ignora avisando al usuario.
+    - RF-1.13: Las claves desconocidas, tanto en `options` como en los origenes, se ignoran avisando al usuario, para que una configuracion escrita para una version posterior de cgsrv no rompa una anterior.
  * RF-2: Estructura del pool
-    - Se creara un directorio por cada uno de los origenes configurados
-    - Cada directorio de los origenes contendra los manifests que indique el `chunkget.index` de origen.
-    - Si se necesita añadir informacion a alguno de esos manifests, se creara un unico fichero llamado info.json que relacionara el manifest de su directorio con la informacion extra que quiera asociar.
+    - RF-2.1: Se creara un directorio por cada uno de los origenes configurados y activos, con el nombre del origen (RF-1.10).
+    - RF-2.2: Cada directorio de los origenes contendra los manifests que indique el `chunkget.index` de origen.
+    - RF-2.3: El pool contendra un fichero llamado `info.json`, que contendra una marca temporal, y un listado que relacione los manifest de chunkget que se haya descargado con nuevas claves que se necesiten.
+ * RF-3: Comportamiento de `update`
+    - RF-3.1: Cuando se ejecuta `update` se obtiene todos los origenes desde la configuracion. Por cada uno de estos origenes al campo `url` de un pool de la configuracion se le añadira al final `chunkget.index` y se obtendra ese fichero para procesarlo.
+    - RF-3.2: Por cada fichero `chunkget.index` procesado se ha de comprobar que existe una estructura de pool para el. Sino existe se crea.
+    - RF-3.3: Por cada fichero `chunkget.index` si la marca temporal del `info.json` y del `chunkget.index` difieren antes de la actualizacion, se descargaran en el directorio de pool correspondiente los ficheros indicados en `chunkget.index` marcados como `chunkget.manifest`.
+    - RF-3.4: Por cada fichero `chunkget.index` procesado se actualizara la marca temporal de `info.json` con el que indique el fichero `chunkget.index`.
+    - RF-3.5: Cuando se ejecuta `update` si en el directorio que contiene los pools, existe algun pool que no esta definido en ninguna configuración, se borrara el directorio pool correspondiente con el nombre de origen (RF-1.10).
+ * RF-4: Comportamiento de `list` y `search`
+    - RF-4.1: La configuracion se lee en cada `search` y `list`
+    - RF-4.2: Si a `list` se le pasa un argumento, se buscara si se tiene un pool que coincida el nombre con el argumento. Si es asi se mostrara los nombres del fichero que indique los manifest que haya en local de ese pool.
+    - RF-4.3: Si a `list` no se le pasa ningun argumento, se comportara como si RF-4.2 pero con todos los pools que tenga habilitado.
+    - RF-4.4: El nombre de seccion en las configuraciones que definan los origenes son el prefijo que se muestra en `list`/`search` y el nombre de su directorio en el pool. (RF-1.10) 
+    - RF-4.5: Tanto `search` como `list` obtienen los pools de la configuracion, y posteriormente consultan los datos en los directorios de cafa uno de ellos. Si un pool no esta habilitado, no se muestran valores de este, pero se informa de que ese pool esta deshabilitado.
+    - RF-4.6: `list` y `search` consultan la configuracion para obtener los repositorios que ha de leer. Estos seran aquellos que tengan una contentan una configuracion que no este deshabilitada.
+    - RF-4.7: El resultado obtenido tanto de `list` como de `search` mostrara, el nombre precedido de origen al que pertenece (RF-1.10), el tamaño del fichero, y en caso de que ya este descargado en el sistema lo notificara y tambien indicara el directorio donde esta descargado.
 
 ## 7. Criterios de aceptacion
 
- - Cuando un usuario ejecute `update`, el sistema consulta los origenes y actualiza la información local con la remota. Han de ser iguales en caso de que origen este en un estado valido (responda, no este corrupt, etc)
- - Cuando un usuario ejecute `list` se mostrara todos los ficheros que puede descargar segun su informacion local de todos los origenes disponibles. Si no hay resultados se indica que hay 0 resultados.
- - Cuando un usuario ejecute `search` solo se mostraran aquellos ficheros que coincidan mediante una busqueda difusa proporcionada por el usuario. Se normaliza el texto para que sea en minusculas y sin acentos. Si no hay resultados se indica que hay 0 resultados
- - Cualquier resultado de busqueda (`list`/`search`) se debera mostrar normalizado en minusculas , con el prefijo de su origen y agrupado en caso de que dos origenes distribuyan el mismo fichero. Para comprobar que es el mismo fichero se podra usar el global_hash del manifest del chunkget.
- - La busqueda difusa sera mediante una expresion regular con la libreria estandar de python
+ - Cuando un usuario ejecute `update`, el sistema consulta la configuracion, obtiene los origenes y actualiza la información local con la remota.  
+ - Cuando un usuario ejecute `list` sin argumentos se mostrara todos los ficheros que puede descargar segun su informacion local de todos los origenes habilitados. Si no hay resultados se indica que hay 0 resultados.
+ - Cuando un usuario ejecute `list` con un argumento se mostrara todos los ficheros que puede descargar de un origen segun su informacion local. Si no hay resultados se indica que hay 0 resultados.
+ - Cuando un usuario ejecute `search` solo se mostraran aquellos ficheros que coincidan mediante una busqueda que coincida con una expresion regular proporcionada por el usuario. Se ignorara diferencia entre mayusculas y minusculas. Si no hay resultados se indica que hay 0 resultados
+ - Cualquier resultado de busqueda (`list`/`search`) se mostrara con el prefijo de su origen y agrupado en caso de que dos origenes distribuyan el mismo fichero. Para comprobar que es el mismo fichero se podra usar el global_hash del manifest del chunkget.
+ - La busqueda mediante expresion regular sera mediante la libreria estandar de python.
  - Las configuraciones,los pools y los manifest para actualizar han de ser globales del equipo.
  - `update` solo podra ser lanzado por un usuario root, que sudo permita o que lo permita una regla de polkit.
+
 ## 8. Restricciones
 
  - Se debe poder ejecutar en un sistema linux basado en ubuntu jammy o posteriores.
 
-## 9. Casos limites
+## 9. Casos borde
 
- * EC-01: El servidor remoto no esta accesible al hacer un update
-   - Comportamiento esperado: Los datos locales del pool se mantienen sin actualizar ese pool. Se procede a seguir analizando el resto de pools.
- * EC-02: El fichero remoto esta corrupto
-   - Comportamiento esperado: Los datos locales del pool se mantienen sin actualizar ese pool. Se procede a seguir analizando el resto de pools.
- * EC-03: Fichero de configuración de orígenes inexistente, vacio, mal formado o con esquema no soportado
-   - Comportamiento esperado: al actualizar se informara del error y se ignorara esa fuente. Se procede a seguir analizando el resto de pools.
- * EC-04: Fichero de configuracion duplicadas: 
-   - Comportamiento esperado: al actualizar se informara al usuario y solo se actualiza ese pool una vez. Se procede a seguir analizando el resto de pools.
- * EC-04: Pool vacio o inexistente antes de su uso.
+ * CB-01: Un origen no esta accesible al hacer un update
+   - Comportamiento esperado: Los datos locales del pool al que haga referencia ese origen se mantienen sin actualizar. Se procede a seguir analizando el resto de pools.
+ * CB-02: El fichero remoto esta corrupto.
+   - Comportamiento esperado: Los datos locales del pool se mantienen sin actualizar ese pool. Se procede a seguir analizando el resto de pools. Se informa al usuario.
+ * CB-03: Fichero de configuración mal formado, con una seccion repetida dentro del mismo fichero o con permisos inseguros
+   - Comportamiento esperado: al actualizar se informara del error y se ignorara ese fichero completo. Se procede a seguir analizando el resto de ficheros. No se elimina ningun directorio del pool en ese `update` (RF-2).
+ * CB-04: Origen con nombre no valido, sin `url`, con `url` mal formada o con esquema no soportado (file://, ftp://)
+   - Comportamiento esperado: al actualizar se informara del error y se ignorara ese origen. Se procede a seguir analizando el resto de origenes. No se borra la informacion local si es que existia.
+ * CB-05: Origenes duplicados: el mismo nombre de origen en varios ficheros o la misma `url` normalizada en origenes con nombres distintos
+   - Comportamiento esperado: al actualizar se informara al usuario, se usara el primero leido y solo se actualiza ese pool una vez. Se procede a seguir analizando el resto de pools.
+ * CB-06: Configuracion inexistente para un pool que existe en el sistema de ficheros.
+   - Comportamiento esperado: al actualizar se informara del error y se borra el pool.
+ * CB-07: Pool vacio o inexistente antes de su uso pero definido en la configuracion.
    - Comportamiento esperado: se avisa al usuario de que no hay pool o que esta vacio. Si se esta actualizando y no existe, se crea.
 
 ## 10. Notas
  * En plan se implementara el canal mediante dbus de sistema con comprobacion de polkit y se asumira python3-dbus como dependencia.
- * 
