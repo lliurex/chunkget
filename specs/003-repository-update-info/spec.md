@@ -41,7 +41,7 @@ Se ha de crear una herramienta llamada cgsrv que tendra los siguientes comandos:
  * Un usuario con privilegios actualiza la informacion de estos origenes.
  * Cuando se realiza un update, por cada pool valido si este no existe en el sistema, se crea los ficheros necesarios para su funcionamiento.
  * El usuario busca el fichero que quiere descargar ya sea con `list` o mediante `search` para buscar algo que coincida con la cadena facilitada.
- * Los resultados obtenidos con `list` o `search` de los ficheros disponibles se mostraran ordenados alfabeticamente con un prefijo indicando el origen. En caso de ser el mismo fichero se agruparan pero se seguiran mostrando los distintos origenes.
+ * Los resultados obtenidos con `list` o `search` de los ficheros disponibles se mostraran ordenados alfabeticamente por el nombre del fichero con un prefijo indicando el origen. En caso de ser el mismo fichero se agruparan pero se seguiran mostrando los distintos origenes.
  * cualquier usuario podra llamar la funcion `list` o `search` sin requerir identificacion ni autenticacion. 
  * `update` solo se podra llamar con un usuario privilegiado que debera ser implementado con soporte para polkit, sudo o root.
  * Las configuraciones, los pools y los manifest que se descarguen han de ser globales del equipo, no de usuario.
@@ -53,11 +53,11 @@ Se ha de crear una herramienta llamada cgsrv que tendra los siguientes comandos:
     - RF-1.1: Sera un fichero tipo ini file, codificado en UTF-8, que contendra la seccion `options`, que contendra opciones de la ejecucion del servicio. Las otras secciones se trataran como los diferentes origenes.
     - RF-1.2: Existira tambien un directorio con terminacion `.d` en el que se podran dejar configuraciones extras y que se leeran despues del fichero original. Solo se leen los ficheros terminados en `.conf` que no esten ocultos, en orden alfabetico (independiente del idioma del sistema). El resto se ignoran.
     - RF-1.3: El fichero de configuracion original y la ruta de configuraciones extras se definiran en el plan. Si no existe el fichero original pero si hay ficheros en el directorio `.d`, la configuracion es valida.
-    - RF-1.4: Solo se tienen en cuenta los ficheros de configuracion que pertenezcan a root y que no puedan ser modificados por otros usuarios. El resto se ignoran avisando al usuario.
+    - RF-1.4: Solo se tienen en cuenta los ficheros de configuracion que pertenezcan a root,que no puedan ser modificados por otros usuarios pero si que lo pueden leer. El resto se ignoran avisando al usuario.
     - RF-1.5: Los comentarios ocupan una linea completa y empiezan por `#` o `;`. No se admiten comentarios al final de una linea. Los valores se leen de forma literal: no existe una seccion de valores por defecto heredada por las demas ni sustitucion de variables.
     - RF-1.6: Cada fichero se valida por separado. Un fichero con errores de sintaxis o con una seccion repetida dentro de el mismo se ignora completo, avisando al usuario, y se sigue con el resto de ficheros.
-    - RF-1.7: La seccion `options` puede aparecer en varios ficheros. Cada opcion toma el valor del ultimo fichero leido que la defina. Las opciones, sus valores por defecto y sus rangos se definen en el plan. Como minimo existiran opciones para: la version del formato de configuracion. Valores como el tiempo maximo de espera de red, y de los manifests, el proxy de red (el servicio no hereda el entorno del usuario) y un certificado adicional de confianza para servidores internos, podran ser definidos por el administrador si fuese necesario.
-    - RF-1.8: Si una opcion tiene un valor no valido se avisa al usuario y se usa su valor por defecto, salvo las opciones de proxy y de certificado: un valor no valido en ellas aborta el `update` sin modificar el pool.
+    - RF-1.7: La seccion `options` puede aparecer en varios ficheros. Cada opcion toma el valor del ultimo fichero leido que la defina. Las opciones, sus valores por defecto y sus rangos se definen en el plan. Como minimo existiran opciones para: la version del formato de configuracion. Valores como el tiempo maximo de espera de red, y de los manifests y un certificado adicional de confianza para servidores internos, podran ser definidos por el administrador si fuese necesario.
+    - RF-1.8: Si una opcion tiene un valor no valido se avisa al usuario y se usa su valor por defecto, salvo las opciones de certificado: un valor no valido en ellas aborta el `update` sin modificar el pool.
     - RF-1.9: Si la version del formato de configuracion es superior a la soportada se avisa al usuario y se intenta leer igualmente.
     - RF-1.10: El nombre de un origen es el nombre de su seccion. Solo puede contener letras minusculas sin acentos, digitos, `-` y `_`, ha de empezar por letra o digito y tener como maximo 63 caracteres. `options` es un nombre reservado. Un origen con un nombre no valido se ignora avisando al usuario. 
     - RF-1.11: Las secciones de origenes tendran obligatoriamente un atributo llamado `url`, que definira la url a consultar para obtener la informacion, y opcionalmente un atributo `enabled` (`yes`/`no`, por defecto `yes`) para desactivar el origen sin borrarlo.
@@ -66,21 +66,30 @@ Se ha de crear una herramienta llamada cgsrv que tendra los siguientes comandos:
  * RF-2: Estructura del pool
     - RF-2.1: Se creara un directorio por cada uno de los origenes configurados y activos, con el nombre del origen (RF-1.10).
     - RF-2.2: Cada directorio de los origenes contendra los manifests que indique el `chunkget.index` de origen.
-    - RF-2.3: El pool contendra un fichero llamado `info.json`, que contendra una marca temporal, y un listado que relacione los manifest de chunkget que se haya descargado con nuevas claves que se necesiten.
+    - RF-2.3: El pool contendra un fichero llamado `info.json`, que contendra una marca temporal como un campo del fichero, y un listado que relacione los manifest de chunkget que se haya descargado con nuevas claves que se necesiten.
  * RF-3: Comportamiento de `update`
-    - RF-3.1: Cuando se ejecuta `update` se obtiene todos los origenes desde la configuracion. Por cada uno de estos origenes al campo `url` de un pool de la configuracion se le añadira al final `chunkget.index` y se obtendra ese fichero para procesarlo.
+    - RF-3.1: Cuando se ejecuta `update` se obtiene todos los origenes desde la configuracion que esten activos. Por cada uno de estos origenes al campo `url` de un pool de la configuracion se le añadira al final `chunkget.index` y se obtendra ese fichero para procesarlo.
     - RF-3.2: Por cada fichero `chunkget.index` procesado se ha de comprobar que existe una estructura de pool para el. Sino existe se crea.
-    - RF-3.3: Por cada fichero `chunkget.index` si la marca temporal del `info.json` y del `chunkget.index` difieren antes de la actualizacion, se descargaran en el directorio de pool correspondiente los ficheros indicados en `chunkget.index` marcados como `chunkget.manifest`.
-    - RF-3.4: Por cada fichero `chunkget.index` procesado se actualizara la marca temporal de `info.json` con el que indique el fichero `chunkget.index`.
-    - RF-3.5: Cuando se ejecuta `update` si en el directorio que contiene los pools, existe algun pool que no esta definido en ninguna configuración, se borrara el directorio pool correspondiente con el nombre de origen (RF-1.10).
+    - RF-3.3: Por cada fichero `chunkget.index` si la marca temporal del `info.json` y del `chunkget.index` que tambien esta dentro del fichero difieren antes de la actualizacion, se descargaran en el directorio de pool correspondiente los ficheros indicados en `chunkget.index` marcados como `chunkget.manifest`. Aquellos manifests que esten en local pero no esten en el `chunkget.manifest` seran borrados. A continuacion se actualiza la marca temporal en `info.json`. Este caso tambien aplica si no existe el fichero `info.json`.
+    - RF-3.3.1: Si la lista de `chunkget.manifest` esta vacia, no se borra nada.
+    - RF-3.3.2: Los ficheros marcados como `chunkget.manifest` se almacenan en local en forma codificada, para evitar discrepancias.
+    - RF-3.4: Cuando se ejecuta `update` si en el directorio que contiene los pools, existe algun pool que no esta definido en ninguna configuración, se borrara el directorio pool correspondiente con el nombre de origen (RF-1.10) sin seguir symlinks.
+    - RF-3.5: Si el fichero `info.json` esta corrupto, se elimina este y se comporta como si se estuviese creando un pool nuevo.
  * RF-4: Comportamiento de `list` y `search`
     - RF-4.1: La configuracion se lee en cada `search` y `list`
-    - RF-4.2: Si a `list` se le pasa un argumento, se buscara si se tiene un pool que coincida el nombre con el argumento. Si es asi se mostrara los nombres del fichero que indique los manifest que haya en local de ese pool.
+    - RF-4.2: Si a `list` se le pasa un argumento, se buscara si se tiene un pool que coincida el nombre con el argumento. Si es asi se mostrara los nombres del fichero que indique los manifest que haya en local de ese pool. En caso contrario no mostrara nada.
     - RF-4.3: Si a `list` no se le pasa ningun argumento, se comportara como si RF-4.2 pero con todos los pools que tenga habilitado.
     - RF-4.4: El nombre de seccion en las configuraciones que definan los origenes son el prefijo que se muestra en `list`/`search` y el nombre de su directorio en el pool. (RF-1.10) 
     - RF-4.5: Tanto `search` como `list` obtienen los pools de la configuracion, y posteriormente consultan los datos en los directorios de cafa uno de ellos. Si un pool no esta habilitado, no se muestran valores de este, pero se informa de que ese pool esta deshabilitado.
     - RF-4.6: `list` y `search` consultan la configuracion para obtener los repositorios que ha de leer. Estos seran aquellos que tengan una contentan una configuracion que no este deshabilitada.
-    - RF-4.7: El resultado obtenido tanto de `list` como de `search` mostrara, el nombre precedido de origen al que pertenece (RF-1.10), el tamaño del fichero, y en caso de que ya este descargado en el sistema lo notificara y tambien indicara el directorio donde esta descargado.
+    - RF-4.7: El resultado obtenido tanto de `list` como de `search` mostrara, el nombre precedido de origen al que pertenece (RF-1.10) y el tamaño del fichero.
+ * RF-5: info.json
+    - RF-5.1: el fichero tendra un campo llamado `timestamp` que sera un float que sera una marca de tiempo
+    - RF-5.2: el fichero tendra una lista de objetos. Cada objeto tendra un atributo llamado file, que hara referencia al fichero con el que esta relacionado. Otro atributo sera params, que sera un objeto con opciones que pueda necesitar para extender la informacion de los manifests.
+ * RF-6: chunkget.index
+    - RF-6.1: el fichero tendra un campo llamado `timestamp` que sera un float que sera una marca de tiempo
+    - RF-6.2: el fichero tendra una lista con los nombres de los manifests que esta exportando llamada `chunkget.manifest`. Estos nombres seran rutas relativas a partir de donde este el fichero chunkget.index y servira para descargarse mediante el comando `update`
+    
 
 ## 7. Criterios de aceptacion
 
@@ -108,7 +117,7 @@ Se ha de crear una herramienta llamada cgsrv que tendra los siguientes comandos:
  * CB-04: Origen con nombre no valido, sin `url`, con `url` mal formada o con esquema no soportado (file://, ftp://)
    - Comportamiento esperado: al actualizar se informara del error y se ignorara ese origen. Se procede a seguir analizando el resto de origenes. No se borra la informacion local si es que existia.
  * CB-05: Origenes duplicados: el mismo nombre de origen en varios ficheros o la misma `url` normalizada en origenes con nombres distintos
-   - Comportamiento esperado: al actualizar se informara al usuario, se usara el primero leido y solo se actualiza ese pool una vez. Se procede a seguir analizando el resto de pools.
+   - Comportamiento esperado: al actualizar se informara al usuario, se usara el ultimo leido y solo se actualiza ese pool una vez. Se procede a seguir analizando el resto de pools.
  * CB-06: Configuracion inexistente para un pool que existe en el sistema de ficheros.
    - Comportamiento esperado: al actualizar se informara del error y se borra el pool.
  * CB-07: Pool vacio o inexistente antes de su uso pero definido en la configuracion.
