@@ -1,0 +1,74 @@
+# TODO — Casos borde spec 003 (repository / cgsrv)
+
+## Orígenes y `update`
+- [x] CB-01: Origen caído o inaccesible durante `update` (DNS, timeout, 404, 5xx). ¿Se aborta todo o se actualiza el resto? Si falla un origen, ¿se conservan sus entradas antiguas en el pool o se borran?
+- [x] CB-02: Índice del origen corrupto o descargado a medias. El pool local no debe quedar roto ni a medias (escritura atómica: escribir y renombrar; aclarar en la spec que no contradice la regla de "sin temporales").
+- [x] CB-03: Mismo fichero publicado en varios orígenes. ¿Una entrada o dos? ¿Qué lo identifica: nombre, hash global o el par origen + nombre?
+- [x] CB-04: Dos orígenes publican ficheros distintos con el mismo nombre. `add <nombre>` se vuelve ambiguo.
+- [ ] CB-05: Un fichero desaparece del origen tras `update` y estaba en descarga o ya descargado. ¿Huérfano, cancelado, se mantiene?
+- [ ] CB-06: El manifest cambia en el origen (nuevo hash o nuevo tamaño de fragmento) con una descarga a medias del antiguo. Hay que fijar o versionar el manifest en el momento del `add`.
+- [x] CB-07: Versión de protocolo del manifest/índice no soportada por el cgsrv local.
+- [x] CB-08: Fichero de configuración de orígenes inexistente, vacío, con URLs mal formadas, duplicadas o con esquema no soportado (file://, ftp://).
+- [ ] CB-09: `update` concurrente con `add`, `start` o `list` (bloqueo del pool).
+- [ ] CB-10: Redirecciones HTTP, certificados caducados o autofirmados en servidores internos.
+
+## `list` / `search`
+- [x] CB-11: Pool vacío o sin `update` previo: mensaje claro y código de salida definido.
+- [x] CB-12: Búsqueda difusa sin resultados, con miles de resultados o con cadena vacía.
+- [x] CB-13: Caracteres especiales, mayúsculas, tildes y Unicode ("Imágen" frente a "imagen"): normalización (casefold, NFKD).
+- [x] CB-14: Umbral de similitud de la búsqueda difusa no definido: fijar la métrica (p. ej. `difflib`) y el corte.
+
+## `add`
+- [ ] CB-15: El destino no existe, no tiene permisos de escritura, es un fichero en lugar de un directorio o está en un FS de solo lectura.
+- [ ] CB-16: Espacio insuficiente en el destino (comprobar en el `add`, no al empezar a descargar).
+- [ ] CB-17: Sistema de ficheros sin soporte para ficheros dispersos o con límite de 4 GB (FAT32 en un USB).
+- [ ] CB-18: Ya existe en el destino un fichero con ese nombre que no pertenece a cgsrv. ¿Sobrescribir, abortar o preguntar?
+- [ ] CB-19: Mismo fichero en otro destino (criterio 6.6): la pregunta interactiva rompe el uso no interactivo. Hace falta `--yes`/`--force` o un comportamiento por defecto cuando no hay TTY.
+- [ ] CB-20: Comparación de "mismo destino": rutas relativas frente a absolutas, symlinks, `..`, bind mounts y hardlinks. Canonicalizar con `realpath` o comparar `st_dev`+`st_ino`.
+- [ ] CB-21: Dos ficheros distintos del pool con el mismo destino final (mismo nombre desde orígenes distintos).
+- [ ] CB-22: Destino dentro de `/home` de un usuario mientras el servicio corre como root: propietario y permisos del fichero resultante.
+- [ ] CB-23: Destino en un medio extraíble o en red (NFS/SMB) que se desmonta a mitad de la descarga.
+
+## `start` / `stop`
+- [ ] CB-24: `start` sobre una descarga ya completada, ya en curso o inexistente.
+- [ ] CB-25: `stop` sobre una descarga parada, completada o inexistente. ¿Idempotente (salida 0) o error?
+- [ ] CB-26: `stop` a mitad de fragmento: estado coherente; el fragmento interrumpido no puede quedar marcado como correcto.
+- [ ] CB-27: Muerte abrupta del proceso o del servicio (kill -9, apagado, corte de luz): reconciliar al inicio los estados "descargando" sin proceso detrás.
+- [ ] CB-28: "Si el sistema está en marcha empezará a descargar": definir qué es "el sistema" (¿demonio?). Si no está en marcha, ¿el `add` deja la descarga en cola, parada o falla?
+- [ ] CB-29: Varias descargas a la vez: ¿cola, límite de concurrencia, prioridad? ¿Comparten el límite de ancho de banda de la spec 002?
+- [ ] CB-30: Descarga que agota los reintentos (RF10) o falla la validación global: estado "fallida" visible en `status` y forma de reintentar.
+
+## `remove`
+- [ ] CB-31: `remove` borra el fichero aunque esté completado. ¿Confirmación? ¿Opción `--keep-file`?
+- [ ] CB-32: `remove` de un fichero que comparten varias entradas, o que el usuario ha movido o sustituido: comprobar la identidad antes de hacer `unlink`.
+- [ ] CB-33: `remove` mientras se escribe: carrera entre parar el worker y borrar.
+- [ ] CB-34: Limpieza del fichero de estado y del manifest local asociados.
+
+## `status`
+- [ ] CB-35: Sin descargas, con muchas descargas, o con un fichero de estado corrupto o ilegible.
+- [ ] CB-36: Lectura del progreso mientras otro proceso escribe el fichero de estado (lectura concurrente).
+
+# Restricciones
+
+## Plataforma y dependencias
+- [ ] RS-01: Python 3.10 (jammy) como mínimo y 3.12 (noble): nada de sintaxis ni stdlib exclusiva de 3.11 o superior (`tomllib` no existe en 3.10, así que una configuración en TOML exigiría `python3-toml` o usar INI/JSON).
+- [x] RS-02: Búsqueda difusa sin dependencias externas: `difflib` (stdlib). Si se quiere usar `rapidfuzz` o `thefuzz`, verificar antes que estén empaquetadas en jammy y en noble.
+- [x] RS-03: Si "el sistema en marcha" es un demonio: implica systemd (unit, `Type=`, política de reinicio) y un canal de comunicación CLI↔demonio (socket UNIX, D-Bus o ficheros con lock). D-Bus añade `python3-dbus` o `gi` (disponibles en ambas releases).
+- [ ] RS-04: Bloqueo entre procesos con `fcntl.flock` sobre el pool y sobre el estado. No funciona bien en NFS.
+
+## Privilegios y seguridad
+- [x] RS-05: Definir qué es un "usuario con privilegios": root, sudo, grupo `adm`/`sudo`, polkit (aunque la gestión de privilegios quede fuera de alcance).
+- [ ] RS-06: Un proceso con privilegios escribe en un destino elegido por el usuario: riesgo de path traversal o de symlinks hacia `/etc`. Validar el destino y no seguir symlinks a ciegas.
+- [ ] RS-07: El nombre del fichero viene del origen remoto: sanearlo (`../`, `/`, caracteres de control) antes de usarlo como nombre en disco.
+- [ ] RS-08: Integridad del índice y del manifest: sin firma (fuera de alcance en la 001), quien controle el origen o haga MITM por HTTP puede servir hashes falsos. Recomendar como mínimo HTTPS y dejarlo indicado como riesgo aceptado.
+
+## Rutas y persistencia
+- [ ] RS-09: Ubicaciones globales del sistema para la configuración de orígenes (`/etc/...`), el pool y los manifests (`/var/lib/...`), los estados y los logs. Son "para todo el equipo", no para cada usuario. El plan.md fija las rutas; la spec debe dejar claro que son globales.
+- [ ] RS-10: Compatibilidad con chunkget: reutilizar el formato de manifest y de estado de las specs 001/002 sin romperlos. Si hacen falta campos nuevos (origen, id), que sean opcionales o subir la versión del protocolo.
+- [ ] RS-11: Definir el formato del índice del origen (está en el alcance pero no se define): ¿un único índice con los manifests embebidos o un índice con URLs a los manifests? ¿Cómo se versiona?
+
+## Interfaz
+- [ ] RS-12: Comandos interactivos frente a uso desatendido: la confirmación del criterio 6.6 y una posible confirmación en `remove` necesitan flags y detección de TTY.
+- [ ] RS-13: Identificador de descarga: `start`, `stop` y `remove` necesitan un id inequívoco (dos descargas del mismo fichero a destinos distintos son posibles tras 6.6). El nombre por sí solo no basta.
+- [ ] RS-14: Códigos de salida y mensajes traducibles con gettext para todos los errores nuevos.
+- [ ] RS-15: Tests sin red externa: simular los orígenes con un servidor HTTP local.
